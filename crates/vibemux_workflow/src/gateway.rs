@@ -356,11 +356,12 @@ pub fn evaluate_route<'a>(
         if !binding.protocol.adapter_supported() {
             blocks.push(RouteBlock::ProtocolUnsupported);
         }
-        if !health
-            .models
-            .iter()
-            .any(|model| model == &binding.model_alias)
-        {
+        // AAG advertises bare model IDs and accepts precise:<id> on the wire.
+        let catalog_model = binding
+            .model_alias
+            .strip_prefix("precise:")
+            .unwrap_or(&binding.model_alias);
+        if !health.models.iter().any(|model| model == catalog_model) {
             blocks.push(RouteBlock::AliasNotAdvertised);
         }
     }
@@ -843,6 +844,25 @@ mod tests {
         assert_eq!(
             shared.validate(),
             Err(GatewayConfigError::ReviewerNotIndependent)
+        );
+    }
+
+    #[test]
+    fn exact_selector_uses_the_catalog_model_and_keeps_the_wire_selector() {
+        let mut cfg = config();
+        let role = cfg.bindings[0].role;
+        cfg.bindings[0].model_alias = "precise:game-model".into();
+        let observed = health(Value::Null, &["game-model"]);
+        let admitted = evaluate_route(&cfg, &observed, role).unwrap();
+        assert_eq!(admitted.model_alias, "precise:game-model");
+        assert_eq!(
+            request_body(admitted, "system", "game")["model"],
+            "precise:game-model"
+        );
+        cfg.bindings[0].model_alias = "precise:another-model".into();
+        assert_eq!(
+            evaluate_route(&cfg, &observed, role),
+            Err(vec![RouteBlock::AliasNotAdvertised])
         );
     }
 
