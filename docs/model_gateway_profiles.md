@@ -51,9 +51,7 @@ older bootstrap still selects the same read-only CC Switch provider:
 ```
 
 Legacy profiles retain their existing supported interfaces and Claude `[1M]`
-annotation handling. They are not reinterpreted as gateway profiles. The existing
-supervisor service configuration still selects CC Switch providers; this change
-does not add gateway-profile fields to that separate service schema.
+annotation handling. They are not reinterpreted as gateway profiles. The canonical Supervisor supports separately configured, receipt-bound AAG roles. See the [Supervisor protocol](a2a_supervisor_protocol.md). Ordinary `gateway_profile` is intended for standalone model-peer use.
 
 ## Probe and serve
 
@@ -95,8 +93,7 @@ and resolves only its named credential. Debug output redacts profile identity,
 paths/endpoints and credentials. External errors retain fixed codes; response
 bodies are never added to diagnostics. The peer writes neither CC Switch nor
 native vendor settings. This boundary trusts the selected local listener; it
-does not attest that listener's upstream identity. The separate workflow
-`LiveAttestationUnavailable` gate is unchanged.
+does not attest that listener's upstream identity. Canonical live routes require separate bound-receipt admission.
 
 ## Verification
 

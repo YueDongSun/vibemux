@@ -1,31 +1,50 @@
 //! Process ownership for explicitly configured out-of-process A2A model peers.
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use serde_json::json;
-use std::{
-    path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
-};
+use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
     task::JoinHandle,
     time::timeout,
 };
+use uuid::Uuid;
 use vibemux_a2a::{
     task_client::{TaskClient, TaskClientConfig},
     task_contract::{PeerCredential, TaskBinding, TaskGatewayError},
 };
-use vibemux_model_peer::provider::ProviderSelection;
+use vibemux_model_peer::{bound_role::BoundRole, provider::ProviderSelection};
+use vibemux_workflow::gateway::{GatewayConfig, ModelCallReceipt, RouteRole};
 
 const PEER_START_DEADLINE: Duration = Duration::from_secs(10);
 const PEER_STOP_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModelPeerConfig {
-    pub selection: ProviderSelection,
-    pub binding: TaskBinding,
+#[serde(untagged)]
+pub enum ModelPeerConfig {
+    Legacy {
+        selection: ProviderSelection,
+        binding: TaskBinding,
+    },
+    Aag {
+        supplier_ref: String,
+        binding: TaskBinding,
+    },
+}
+impl ModelPeerConfig {
+    pub fn binding(&self) -> TaskBinding {
+        match self {
+            Self::Legacy { binding, .. } | Self::Aag { binding, .. } => *binding,
+        }
+    }
+    fn identity(&self) -> &str {
+        match self {
+            Self::Legacy { selection, .. } => &selection.provider_id,
+            Self::Aag { supplier_ref, .. } => supplier_ref,
+        }
+    }
 }
 #[derive(Deserialize)]
 struct Ready {
@@ -38,6 +57,7 @@ pub struct ModelPeerProcess {
     pub peer_id: String,
     pub client: TaskClient,
     pub process_id: u32,
+    bound_role: Option<BoundRole>,
     child: Child,
     input: ChildStdin,
     diagnostics: Option<JoinHandle<()>>,
@@ -45,17 +65,15 @@ pub struct ModelPeerProcess {
 
 impl ModelPeerProcess {
     pub async fn start(
-        executable: &Path,
-        database: &Path,
+        service: &SupervisorConfig,
         role: &str,
         config: &ModelPeerConfig,
     ) -> Result<Self, TaskGatewayError> {
-        if !executable.is_absolute()
-            || !database.is_absolute()
-            || !matches!(role, "planner" | "worker" | "reviewer")
-        {
+        let executable = &service.model_peer_executable;
+        if !executable.is_absolute() {
             return Err(TaskGatewayError::InvalidRequest);
         }
+        let bound_role = service.bound_role(role, config)?;
         let peer_id = format!("{}_{}", role, uuid::Uuid::new_v4().simple());
         let token =
             uuid::Uuid::new_v4().simple().to_string() + &uuid::Uuid::new_v4().simple().to_string();
@@ -71,6 +89,22 @@ impl ModelPeerProcess {
                 command.env(key, value);
             }
         }
+        let request = if let Some(bound) = &bound_role {
+            // The configured name is resolved only in the trusted daemon. Never
+            // install an operator-selected environment variable name in a child.
+            let value = std::env::var(&bound.config.credential_env)
+                .map_err(|_| TaskGatewayError::Unauthorized)?;
+            const CHILD_CREDENTIAL: &str = "AAG_SUPERVISOR_CREDENTIAL";
+            command.env(CHILD_CREDENTIAL, value);
+            let mut child = bound.clone();
+            child.config.credential_env = CHILD_CREDENTIAL.into();
+            json!({"mode":"serve","bound_role":child,"peer_id":peer_id,"bearer_token":token})
+        } else {
+            let ModelPeerConfig::Legacy { selection, .. } = config else {
+                return Err(TaskGatewayError::InvalidRequest);
+            };
+            json!({"mode":"serve","cc_switch_database":service.cc_switch_database,"selection":selection,"peer_id":peer_id,"bearer_token":token})
+        };
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         let mut child = command.spawn().map_err(|_| TaskGatewayError::Server)?;
@@ -86,7 +120,6 @@ impl ModelPeerProcess {
                 }
             }
         });
-        let request = json!({"mode":"serve","cc_switch_database":database,"selection":config.selection,"peer_id":peer_id,"bearer_token":token});
         let bootstrap = async {
             let mut bytes =
                 serde_json::to_vec(&request).map_err(|_| TaskGatewayError::InvalidRequest)?;
@@ -117,7 +150,7 @@ impl ModelPeerProcess {
                         subject: "supervisor".into(),
                         bearer_token: token,
                     },
-                    preferred_bindings: vec![config.binding],
+                    preferred_bindings: vec![config.binding()],
                 },
             )
             .await?;
@@ -128,6 +161,7 @@ impl ModelPeerProcess {
                 peer_id,
                 client,
                 process_id,
+                bound_role,
                 child,
                 input,
                 diagnostics: Some(diagnostics),
@@ -144,6 +178,29 @@ impl ModelPeerProcess {
             }
         }
     }
+    pub fn check_artifact(
+        &self,
+        artifact: &mut Value,
+        request_id: &str,
+    ) -> Result<(), TaskGatewayError> {
+        if let Some(route) = &self.bound_role {
+            let raw = artifact
+                .get("gateway_receipt_json")
+                .and_then(Value::as_str)
+                .ok_or(TaskGatewayError::Protocol)?;
+            let receipt: ModelCallReceipt =
+                serde_json::from_str(raw).map_err(|_| TaskGatewayError::Protocol)?;
+            let call_id = Uuid::parse_str(request_id).map_err(|_| TaskGatewayError::Protocol)?;
+            let identity = route.validate_receipt(&receipt, call_id)?;
+            artifact["gateway_observed"] = json!({
+                "call_id":call_id,"requested_selector":receipt.requested_alias,
+                "supplier_ref":identity.supplier_ref,"provider_ref":identity.provider_ref,"endpoint_ref":identity.endpoint_ref,
+                "upstream_model_attestation":"unavailable"
+            });
+        }
+        Ok(())
+    }
+
     pub async fn shutdown(mut self) -> Result<(), TaskGatewayError> {
         let _ = self.input.write_all(b"shutdown\n").await;
         let _ = self.input.flush().await;
@@ -180,8 +237,92 @@ pub struct SupervisorConfig {
     pub git_executable: PathBuf,
     pub base_commit: String,
     pub model_peer_executable: PathBuf,
-    pub cc_switch_database: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cc_switch_database: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aag_gateway: Option<GatewayConfig>,
     pub planner: ModelPeerConfig,
     pub worker: ModelPeerConfig,
     pub reviewer: ModelPeerConfig,
+}
+
+impl SupervisorConfig {
+    pub fn validate_roles(&self) -> Result<(), TaskGatewayError> {
+        if self.worker.identity() == self.reviewer.identity() {
+            return Err(TaskGatewayError::InvalidRequest);
+        }
+        for (role, peer) in [
+            ("planner", &self.planner),
+            ("worker", &self.worker),
+            ("reviewer", &self.reviewer),
+        ] {
+            self.bound_role(role, peer)?;
+        }
+        Ok(())
+    }
+
+    fn bound_role(
+        &self,
+        role: &str,
+        peer: &ModelPeerConfig,
+    ) -> Result<Option<BoundRole>, TaskGatewayError> {
+        match (&self.aag_gateway, &self.cc_switch_database, peer) {
+            (None, Some(database), ModelPeerConfig::Legacy { .. }) if database.is_absolute() => {
+                Ok(None)
+            }
+            (Some(config), None, ModelPeerConfig::Aag { supplier_ref, .. }) => {
+                let role = match role {
+                    "planner" => RouteRole::Supervisor,
+                    "worker" => RouteRole::WorkerA,
+                    "reviewer" => RouteRole::Reviewer,
+                    _ => return Err(TaskGatewayError::InvalidRequest),
+                };
+                let route = BoundRole {
+                    config: config.clone(),
+                    role,
+                    supplier_ref: supplier_ref.clone(),
+                };
+                route.binding()?;
+                Ok(Some(route))
+            }
+            _ => Err(TaskGatewayError::InvalidRequest),
+        }
+    }
+}
+
+#[cfg(test)]
+mod aag_config_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn aag_roles_require_one_source_and_distinct_supplier_identities() {
+        let mut cfg: Value = serde_json::from_str(include_str!(
+            "../../../docs/examples/aag_supervisor_config.json"
+        ))
+        .unwrap();
+        let c = &mut cfg["supervisor"];
+        c["project_id"] = json!(uuid::Uuid::new_v4());
+        let parse = |v: &Value| serde_json::from_value::<SupervisorConfig>(v.clone()).unwrap();
+        parse(c).validate_roles().expect("three bound roles");
+        for (key, value) in [
+            ("aag_gateway", Value::Null),
+            ("cc_switch_database", json!("/tmp/legacy.sqlite")),
+            (
+                "reviewer",
+                json!({"supplier_ref":"worker_supplier","binding":"http_json"}),
+            ),
+            (
+                "reviewer",
+                json!({"selection":{"app_type":"claude","provider_id":"reviewer"},"binding":"http_json"}),
+            ),
+        ] {
+            let mut bad = c.clone();
+            bad[key] = value;
+            assert!(parse(&bad).validate_roles().is_err());
+        }
+        let mut disabled = c.clone();
+        disabled["aag_gateway"]["live_admission"] = json!("disabled");
+        assert!(parse(&disabled).validate_roles().is_err());
+    }
 }

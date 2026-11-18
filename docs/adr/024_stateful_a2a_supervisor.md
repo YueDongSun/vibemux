@@ -24,3 +24,17 @@ Existing information-share and daemon/plugin status contracts remain available. 
 ## Threat model and limits
 
 No remote payload supplies executable paths, shell commands, credentials, writer handles, or permission grants. Credentials and full model prompts stay out of events and diagnostic logs; artifacts are explicit bounded outputs. A provider HTTP success is not a workflow success. A peer's terminal state does not satisfy the verifier gate. Git worktrees and environment filtering are not OS sandboxes. Native local tests do not establish remote/TLS, production, live-terminal, or arbitrary-code execution safety.
+
+### AAG role admission amendment
+
+An operator may bind the existing planner, worker and reviewer to one authenticated
+loopback AAG v2 listener and explicit expected suppliers. The startup configuration
+selects one source for all roles. CC Switch selection keeps its existing checks.
+In AAG mode a role releases output after the shared bound-receipt client validates
+the response and its actual route matches the configured supplier and exact model.
+Canonical verification also requires distinct observed worker and reviewer suppliers
+and provider identities. The local expected-result verifier retains completion
+authority. This adds optional route metadata to successful AAG role artifacts and
+verification receipts without changing an existing database or legacy artifact.
+See the [supervisor protocol](../a2a_supervisor_protocol.md) and
+[ADR 054](054_gateway_bound_admission.md).

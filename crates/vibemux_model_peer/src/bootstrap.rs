@@ -16,6 +16,8 @@ pub const DEFAULT_PROBE_OUTPUT_TOKENS: u32 = 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bootstrap {
+    #[serde(default)]
+    pub bound_role: Option<crate::bound_role::BoundRole>,
     pub mode: String,
     #[serde(default)]
     pub cc_switch_database: Option<PathBuf>,
@@ -53,6 +55,18 @@ impl Bootstrap {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(route) = &self.bound_role {
+            if self.mode != "serve"
+                || self.gateway_profile.is_some()
+                || self.selection.is_some()
+                || self.cc_switch_database.is_some()
+                || self.max_output_tokens.is_some()
+            {
+                return Err("peer_conflicting_provider_source");
+            }
+            route.binding().map_err(|_| "peer_gateway_route_invalid")?;
+            return Ok(());
+        }
         if self.gateway_profile.is_some()
             && (self.cc_switch_database.is_some() || self.selection.is_some())
         {

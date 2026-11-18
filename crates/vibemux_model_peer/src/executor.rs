@@ -9,8 +9,9 @@ use vibemux_a2a::{
     task_runtime::{TaskExecution, TaskExecutor},
 };
 
-pub struct ModelExecutor {
-    pub provider: Arc<ModelProvider>,
+pub enum ModelExecutor {
+    Provider(Arc<ModelProvider>),
+    Bound(Box<crate::bound_role::BoundModel>),
 }
 
 #[async_trait]
@@ -19,7 +20,7 @@ impl TaskExecutor for ModelExecutor {
         &self,
         _subject: &str,
         request: TaskRequest,
-        mut cancellation: watch::Receiver<bool>,
+        cancellation: watch::Receiver<bool>,
     ) -> Result<TaskExecution, TaskGatewayError> {
         let role = request
             .payload
@@ -43,10 +44,31 @@ impl TaskExecutor for ModelExecutor {
         }
         let prompt = serde_json::to_string(&request.payload)
             .map_err(|_| TaskGatewayError::InvalidRequest)?;
-        let completion = tokio::select! {
-         biased;
-         _=cancellation.changed()=>return Ok(TaskExecution::Canceled),
-         result=self.provider.complete_json(instruction,&prompt,2048)=>result.map_err(|_|TaskGatewayError::Internal)?,
+        let completion = async {
+            match self {
+                Self::Provider(provider) => provider
+                    .complete_json(instruction, &prompt, 2048)
+                    .await
+                    .map(|output| (output, None))
+                    .map_err(|_| TaskGatewayError::Internal),
+                Self::Bound(provider) => provider
+                    .complete(
+                        role,
+                        &request.request_id,
+                        &request.context_id,
+                        instruction,
+                        &prompt,
+                        cancellation.clone(),
+                    )
+                    .await
+                    .map(|(output, receipt)| (output, Some(receipt))),
+            }
+        };
+        let mut cancel = cancellation.clone();
+        let (completion, receipt) = tokio::select! {
+            biased;
+            _=cancel.changed()=>return Ok(TaskExecution::Canceled),
+            result=completion=>result?,
         };
         match role {
             "planner"
@@ -78,10 +100,11 @@ impl TaskExecutor for ModelExecutor {
             }
             _ => {}
         }
-        let artifact = TaskArtifact::data(
-            uuid::Uuid::new_v4().to_string(),
-            json!({"role":role,"output":completion.value,"model":completion.model,"elapsed_ms":completion.elapsed_ms,"input_tokens":completion.input_tokens,"output_tokens":completion.output_tokens,"response_sha256":completion.response_sha256}),
-        );
+        let mut result = json!({"role":role,"output":completion.value,"model":completion.model,"elapsed_ms":completion.elapsed_ms,"input_tokens":completion.input_tokens,"output_tokens":completion.output_tokens,"response_sha256":completion.response_sha256});
+        if let Some(receipt) = receipt {
+            result["gateway_receipt_json"] = Value::String(receipt);
+        }
+        let artifact = TaskArtifact::data(uuid::Uuid::new_v4().to_string(), result);
         artifact.validate()?;
         Ok(TaskExecution::Completed(vec![artifact]))
     }

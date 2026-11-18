@@ -6,5 +6,6 @@ pub mod executor;
 pub mod provider;
 
 pub mod bootstrap;
+pub mod bound_role;
 pub mod gateway_profile;
 mod provider_response;

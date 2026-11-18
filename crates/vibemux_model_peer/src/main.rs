@@ -73,17 +73,23 @@ async fn run() -> Result<(), String> {
                 .bearer_token
                 .clone()
                 .ok_or_else(|| "peer_auth_required".to_string())?;
-            let provider = tokio::task::spawn_blocking(move || bootstrap.load_provider())
-                .await
-                .map_err(|_| "peer_worker_failed".to_string())?
-                .map_err(|e| e.code().to_string())?;
-            let runtime = TaskRuntime::start(
-                Arc::new(vibemux_model_peer::executor::ModelExecutor {
-                    provider: Arc::new(provider),
-                }),
-                2,
-            )
-            .map_err(|e| e.code().to_string())?;
+            let executor = tokio::task::spawn_blocking(move || {
+                use vibemux_model_peer::{bound_role::BoundModel, executor::ModelExecutor};
+                if let Some(route) = bootstrap.bound_role {
+                    BoundModel::new(route)
+                        .map(|provider| ModelExecutor::Bound(Box::new(provider)))
+                        .map_err(|e| e.code().to_string())
+                } else {
+                    bootstrap
+                        .load_provider()
+                        .map(|provider| ModelExecutor::Provider(Arc::new(provider)))
+                        .map_err(|e| e.code().to_string())
+                }
+            })
+            .await
+            .map_err(|_| "peer_worker_failed".to_string())??;
+            let runtime =
+                TaskRuntime::start(Arc::new(executor), 2).map_err(|e| e.code().to_string())?;
             let server = TaskServer::start(
                 TaskServerConfig {
                     peer_id: peer_id.clone(),
