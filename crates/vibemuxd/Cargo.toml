@@ -74,6 +74,9 @@ vibemux_store = { path = "../vibemux_store" }
 vibemux_types = { path = "../vibemux_types" }
 vibemux_workflow = { path = "../vibemux_workflow" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 rusqlite.workspace = true
 sysinfo.workspace = true
