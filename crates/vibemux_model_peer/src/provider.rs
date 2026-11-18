@@ -1,9 +1,12 @@
-//! Read-only CC Switch configuration adapter and bounded model HTTP requests.
+//! Read-only CC Switch compatibility loader and bounded model HTTP requests.
+//! Explicit AAG profiles enter through `gateway_profile`, sharing this client.
 
 use futures::StreamExt;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     fmt,
@@ -34,9 +37,11 @@ pub struct ProviderInventory {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum ApiKind {
+pub(crate) enum ApiKind {
     Anthropic,
     ChatCompletions,
+    Responses,
+    Gemini,
 }
 
 #[derive(Clone)]
@@ -48,6 +53,7 @@ pub struct ModelProvider {
     api_key: String,
     auth_header: &'static str,
     api_kind: ApiKind,
+    require_terminal: bool,
     /// Built once so repeated completions reuse the connection pool and TLS
     /// session instead of paying a fresh handshake per request.
     http: reqwest::Client,
@@ -56,8 +62,9 @@ pub struct ModelProvider {
 impl fmt::Debug for ModelProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ModelProvider")
-            .field("label", &self.label)
-            .field("model", &self.wire_model)
+            .field("label", &"[redacted]")
+            .field("model", &"[redacted]")
+            .field("protocol", &self.api_kind)
             .field("endpoint", &"[redacted]")
             .field("api_key", &"[redacted]")
             .finish()
@@ -70,6 +77,10 @@ pub enum ProviderError {
     Configuration,
     #[error("provider interface is not supported")]
     Unsupported,
+    #[error("provider credential reference is unavailable")]
+    CredentialUnavailable,
+    #[error("provider credential is invalid")]
+    CredentialInvalid,
     #[error("provider request is invalid")]
     InvalidRequest,
     #[error("provider transport failed")]
@@ -88,6 +99,8 @@ impl ProviderError {
         match self {
             Self::Configuration => "provider_configuration_unavailable",
             Self::Unsupported => "provider_interface_unsupported",
+            Self::CredentialUnavailable => "provider_credential_unavailable",
+            Self::CredentialInvalid => "provider_credential_invalid",
             Self::InvalidRequest => "provider_invalid_request",
             Self::Transport => "provider_transport_failed",
             Self::Deadline => "provider_deadline",
@@ -248,6 +261,7 @@ fn parse_provider(
     let suffix = match api_kind {
         ApiKind::Anthropic => "messages",
         ApiKind::ChatCompletions => "chat/completions",
+        ApiKind::Responses | ApiKind::Gemini => return Err(ProviderError::Unsupported),
     };
     let path = if path.ends_with(&format!("/{suffix}")) {
         path.to_string()
@@ -264,22 +278,17 @@ fn parse_provider(
         .or_else(|| model.strip_suffix("[1m]"))
         .unwrap_or(model)
         .to_string();
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(MODEL_DEADLINE)
-        .build()
-        .map_err(|_| ProviderError::Configuration)?;
-    Ok(ModelProvider {
-        label: label.to_string(),
-        configured_model: model.to_string(),
-        wire_model,
+    let mut provider = ModelProvider::new(
+        label,
+        &wire_model,
         endpoint,
-        api_key: key.to_string(),
+        key.to_string(),
         auth_header,
         api_kind,
-        http,
-    })
+        false,
+    )?;
+    provider.configured_model = model.to_string();
+    Ok(provider)
 }
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, ProviderError> {
     value
@@ -289,13 +298,42 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, ProviderError> {
 }
 
 impl ModelProvider {
+    pub(crate) fn new(
+        label: &str,
+        model: &str,
+        endpoint: url::Url,
+        api_key: String,
+        auth_header: &'static str,
+        api_kind: ApiKind,
+        require_terminal: bool,
+    ) -> Result<Self, ProviderError> {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .no_proxy()
+            .timeout(MODEL_DEADLINE)
+            .build()
+            .map_err(|_| ProviderError::Configuration)?;
+        Ok(Self {
+            label: label.to_string(),
+            configured_model: model.to_string(),
+            wire_model: model.to_string(),
+            endpoint,
+            api_key,
+            auth_header,
+            api_kind,
+            require_terminal,
+            http,
+        })
+    }
+
     pub async fn complete_json(
         &self,
         system: &str,
         prompt: &str,
         max_tokens: u32,
     ) -> Result<ModelCompletion, ProviderError> {
-        if system.len() + prompt.len() > MAX_PROMPT_BYTES
+        if system.len().saturating_add(prompt.len()) > MAX_PROMPT_BYTES
             || max_tokens == 0
             || max_tokens > MAX_OUTPUT_TOKENS
         {
@@ -303,14 +341,13 @@ impl ModelProvider {
         }
         let started = Instant::now();
         let client = self.http.clone();
-        let payload = match self.api_kind {
-            ApiKind::Anthropic => {
-                json!({"model":self.wire_model,"max_tokens":max_tokens,"system":system,"messages":[{"role":"user","content":prompt}],"stream":false})
-            }
-            ApiKind::ChatCompletions => {
-                json!({"model":self.wire_model,"max_tokens":max_tokens,"messages":[{"role":"system","content":system},{"role":"user","content":prompt}],"stream":false})
-            }
-        };
+        let payload = crate::provider_response::request_body(
+            self.api_kind,
+            &self.wire_model,
+            system,
+            prompt,
+            max_tokens,
+        );
         let mut request = client.post(self.endpoint.clone()).json(&payload);
         request = if self.auth_header == "authorization" {
             request.bearer_auth(&self.api_key)
@@ -339,7 +376,13 @@ impl ModelProvider {
         let mut stream = response.bytes_stream();
         let mut body = Vec::new();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ProviderError::Transport)?;
+            let chunk = chunk.map_err(|error| {
+                if error.is_timeout() {
+                    ProviderError::Deadline
+                } else {
+                    ProviderError::Transport
+                }
+            })?;
             if body.len().saturating_add(chunk.len()) > MAX_MODEL_RESPONSE_BYTES {
                 return Err(ProviderError::ResponseTooLarge);
             }
@@ -347,40 +390,16 @@ impl ModelProvider {
         }
         let response: Value =
             serde_json::from_slice(&body).map_err(|_| ProviderError::InvalidResponse)?;
-        let text = match self.api_kind {
-            ApiKind::Anthropic => response
-                .get("content")
-                .and_then(Value::as_array)
-                .map(|parts| {
-                    parts
-                        .iter()
-                        .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
-                        .filter_map(|p| p.get("text").and_then(Value::as_str))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .ok_or(ProviderError::InvalidResponse)?,
-            ApiKind::ChatCompletions => response
-                .pointer("/choices/0/message/content")
-                .and_then(Value::as_str)
-                .ok_or(ProviderError::InvalidResponse)?
-                .to_string(),
-        };
+        let extracted =
+            crate::provider_response::extract(self.api_kind, &response, self.require_terminal)?;
+        let text = extracted.text;
         let value = parse_model_json(&text)?;
-        let usage = response.get("usage");
         Ok(ModelCompletion {
             value,
             model: self.wire_model.clone(),
             elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            input_tokens: usage
-                .and_then(|u| u.get("input_tokens").or_else(|| u.get("prompt_tokens")))
-                .and_then(Value::as_u64),
-            output_tokens: usage
-                .and_then(|u| {
-                    u.get("output_tokens")
-                        .or_else(|| u.get("completion_tokens"))
-                })
-                .and_then(Value::as_u64),
+            input_tokens: extracted.input_tokens,
+            output_tokens: extracted.output_tokens,
             response_sha256: Sha256::digest(text.as_bytes())
                 .iter()
                 .flat_map(|byte| {
