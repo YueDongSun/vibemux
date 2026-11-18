@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-test_helpers = ["vibemux_harness/test_helpers", "vibemux_workflow/test_helpers"]
+test_helpers = ["vibemux_model_peer/test_helpers", "vibemux_harness/test_helpers", "vibemux_workflow/test_helpers"]
 
 [[bin]]
 name = "vibemux_registry_mock"

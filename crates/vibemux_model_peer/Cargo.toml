@@ -6,7 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+test_helpers = []
+
 [dependencies]
+getrandom.workspace = true
+vibemux_workflow = { path = "../vibemux_workflow" }
 async-trait.workspace = true
 futures.workspace = true
 reqwest.workspace = true

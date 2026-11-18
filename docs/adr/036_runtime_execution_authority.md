@@ -116,3 +116,7 @@ the accompanying evidence summary. Pure reducer tests, fake-server transport,
 actual writer/control fixtures, platform diagnostics, and live acceptance are
 reported separately. No live gateway/model/vendor, publication or deployment
 evidence is inferred from an offline fixture.
+
+## Bound model admission
+
+[ADR 054](054_gateway_bound_admission.md) extends model HTTP admission to an explicitly configured AAG v2 endpoint. The model client requires a matching terminal route receipt before releasing the response. Native workers and their tool grants retain their own qualification requirements.

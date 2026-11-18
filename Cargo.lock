@@ -7306,6 +7306,7 @@ dependencies = [
  "async-trait",
  "axum",
  "futures",
+ "getrandom 0.4.3",
  "reqwest",
  "rusqlite",
  "serde",
@@ -7317,6 +7318,7 @@ dependencies = [
  "url",
  "uuid",
  "vibemux_a2a",
+ "vibemux_workflow",
 ]
 
 [[package]]
