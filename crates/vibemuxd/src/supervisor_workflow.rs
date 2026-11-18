@@ -75,9 +75,7 @@ impl SupervisorExecutor {
         writer: WriterHandle,
         config: SupervisorConfig,
     ) -> Result<Self, TaskGatewayError> {
-        if config.worker.selection.provider_id == config.reviewer.selection.provider_id {
-            return Err(TaskGatewayError::InvalidRequest);
-        }
+        config.validate_roles()?;
         let workspace = WorkspaceManager::new(
             config.git_executable.clone(),
             config.project_root.clone(),
@@ -262,7 +260,8 @@ impl SupervisorExecutor {
         if result.state != TaskState::Completed {
             return Err(TaskGatewayError::Internal);
         }
-        let data = artifact_data(&result)?;
+        let mut data = artifact_data(&result)?;
+        peer.check_artifact(&mut data, &request.request_id)?;
         let name = if role == "worker" {
             "result.json"
         } else {
@@ -301,19 +300,20 @@ impl SupervisorExecutor {
         if planned.state != TaskState::Completed {
             return Err(TaskGatewayError::Internal);
         }
-        let plan = artifact_data(&planned)?;
+        let mut plan = artifact_data(&planned)?;
+        peers[0].check_artifact(&mut plan, &planner_request.request_id)?;
         let mut attempts = Vec::new();
         let mut feedback = Value::Null;
         for attempt in 0..=order.max_repairs {
             if *cancellation.borrow() {
                 return Err(TaskGatewayError::Unsupported);
             }
-            let(worker,candidate,artifact)=self.role_run(task,&peers[1],RoleSubmission{role:"worker",binding:self.config.worker.binding,payload:json!({"role":"worker","task_description":order.task_description,"input":order.input,"plan":plan["output"],"previous_feedback":feedback}),correlation:correlation.to_string()},cancellation.clone()).await?;
+            let(worker,candidate,artifact)=self.role_run(task,&peers[1],RoleSubmission{role:"worker",binding:self.config.worker.binding(),payload:json!({"role":"worker","task_description":order.task_description,"input":order.input,"plan":plan["output"],"previous_feedback":feedback}),correlation:correlation.to_string()},cancellation.clone()).await?;
             let candidate_result = candidate
                 .pointer("/output/result")
                 .ok_or(TaskGatewayError::Protocol)?
                 .clone();
-            let(reviewer,review,review_artifact)=self.role_run(task,&peers[2],RoleSubmission{role:"reviewer",binding:self.config.reviewer.binding,payload:json!({"role":"reviewer","task_description":order.task_description,"input":order.input,"candidate_result":candidate_result}),correlation:correlation.to_string()},cancellation.clone()).await?;
+            let(reviewer,review,review_artifact)=self.role_run(task,&peers[2],RoleSubmission{role:"reviewer",binding:self.config.reviewer.binding(),payload:json!({"role":"reviewer","task_description":order.task_description,"input":order.input,"candidate_result":candidate_result}),correlation:correlation.to_string()},cancellation.clone()).await?;
             let review_approved = review
                 .pointer("/output/approved")
                 .and_then(Value::as_bool)
@@ -321,7 +321,11 @@ impl SupervisorExecutor {
             let result_matches = portable_json(&candidate_result)
                 && json_equivalent(&candidate_result, &order.expected_result);
             let accepted = review_approved && result_matches;
-            let verification = json!({"schema_version":1,"accepted":accepted,"independent_review_approved":review_approved,"expected_result_matches":result_matches,"worker_artifact_sha256":artifact.sha256,"review_sha256":review_artifact.sha256,"expected_result_sha256":sha256(&serde_json::to_vec(&order.expected_result).map_err(|_|TaskGatewayError::Protocol)?)});
+            let mut verification = json!({"schema_version":1,"accepted":accepted,"independent_review_approved":review_approved,"expected_result_matches":result_matches,"worker_artifact_sha256":artifact.sha256,"review_sha256":review_artifact.sha256,"expected_result_sha256":sha256(&serde_json::to_vec(&order.expected_result).map_err(|_|TaskGatewayError::Protocol)?)});
+            if self.config.aag_gateway.is_some() {
+                let routing = independent_gateway_roles(&plan, &candidate, &review)?;
+                verification["gateway_observed"] = routing;
+            }
             let verification_artifact = self
                 .workspace
                 .write_artifact(&reviewer.workspace, "verification.json", &verification)
@@ -336,6 +340,11 @@ impl SupervisorExecutor {
                 accepted,
             };
             attempts.push(json!({"attempt":attempt,"worker_run_id":worker.run.run_id(),"reviewer_run_id":reviewer.run.run_id(),"worker_peer_id":worker.binding.peer_id,"reviewer_peer_id":reviewer.binding.peer_id,"worker_artifact":artifact,"review_artifact":review_artifact,"verification_artifact":verification_artifact,"accepted":accepted,"worker_model":candidate["model"],"reviewer_model":review["model"]}));
+            if let Some(routing) = verification.get("gateway_observed")
+                && let Some(attempt) = attempts.last_mut()
+            {
+                attempt["gateway_observed"] = routing.clone();
+            }
             if accepted {
                 return Ok((
                     worker,
@@ -373,14 +382,7 @@ impl TaskExecutor for SupervisorExecutor {
             ("worker", &self.config.worker),
             ("reviewer", &self.config.reviewer),
         ] {
-            match ModelPeerProcess::start(
-                &self.config.model_peer_executable,
-                &self.config.cc_switch_database,
-                role,
-                config,
-            )
-            .await
-            {
+            match ModelPeerProcess::start(&self.config, role, config).await {
                 Ok(peer) => peers.push(peer),
                 Err(error) => {
                     for peer in peers {
@@ -390,14 +392,13 @@ impl TaskExecutor for SupervisorExecutor {
                 }
             }
         }
+        let role_context = if self.config.aag_gateway.is_some() {
+            task.task_id().to_string()
+        } else {
+            request.context_id.clone()
+        };
         let outcome = self
-            .run_workflow(
-                &task,
-                &order,
-                &request.context_id,
-                &peers,
-                cancellation.clone(),
-            )
+            .run_workflow(&task, &order, &role_context, &peers, cancellation.clone())
             .await;
         let mut cleanup_error = None;
         for peer in peers {
@@ -453,6 +454,35 @@ fn binding_name(binding: TaskBinding) -> &'static str {
         TaskBinding::JsonRpc => "json_rpc",
     }
 }
+fn independent_gateway_roles(
+    plan: &Value,
+    worker: &Value,
+    reviewer: &Value,
+) -> Result<Value, TaskGatewayError> {
+    let observed = |artifact: &Value| {
+        artifact
+            .get("gateway_observed")
+            .cloned()
+            .ok_or(TaskGatewayError::Protocol)
+    };
+    let worker = observed(worker)?;
+    let reviewer = observed(reviewer)?;
+    for field in ["provider_ref", "supplier_ref"] {
+        let a = worker
+            .get(field)
+            .and_then(Value::as_str)
+            .ok_or(TaskGatewayError::Protocol)?;
+        let b = reviewer
+            .get(field)
+            .and_then(Value::as_str)
+            .ok_or(TaskGatewayError::Protocol)?;
+        if a == b {
+            return Err(TaskGatewayError::Protocol);
+        }
+    }
+    Ok(json!({"planner":observed(plan)?,"worker":worker,"reviewer":reviewer}))
+}
+
 fn artifact_data(snapshot: &TaskSnapshot) -> Result<Value, TaskGatewayError> {
     if snapshot.artifacts.len() != 1 || snapshot.artifacts[0].parts.len() != 1 {
         return Err(TaskGatewayError::Protocol);
@@ -578,5 +608,27 @@ mod tests {
         assert!(!json_equivalent(&json!(1), &json!(1.5)));
         assert!(!portable_json(&json!(9_007_199_254_740_992_u64)));
         assert!(serde_json::from_str::<SupervisorWorkOrder>(r#"{"schema_version":1.5,"task_description":"sort","input":[],"expected_result":[]}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod aag_verification_tests {
+    use super::*;
+
+    #[test]
+    fn independently_observed_supplier_and_provider_must_both_differ() {
+        let role = |supplier: &str, provider: &str| json!({"gateway_observed":{"supplier_ref":supplier,"provider_ref":provider}});
+        let worker = role("supplier_a", "provider_a");
+        for reviewer in [
+            json!({}),
+            role("supplier_a", "provider_b"),
+            role("supplier_b", "provider_a"),
+        ] {
+            assert!(independent_gateway_roles(&worker, &worker, &reviewer).is_err());
+        }
+        let reviewer = role("supplier_b", "provider_b");
+        let evidence = independent_gateway_roles(&worker, &worker, &reviewer).unwrap();
+        assert_eq!(evidence["worker"]["provider_ref"], "provider_a");
+        assert_eq!(evidence["reviewer"]["supplier_ref"], "supplier_b");
     }
 }

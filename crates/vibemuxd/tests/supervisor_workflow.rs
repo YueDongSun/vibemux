@@ -73,7 +73,7 @@ impl Project {
         }
     }
     fn config(&self, mode: &str) -> SupervisorServiceConfig {
-        let role = |provider: &str, binding| ModelPeerConfig {
+        let role = |provider: &str, binding| ModelPeerConfig::Legacy {
             selection: ProviderSelection {
                 app_type: "fixture".into(),
                 provider_id: provider.into(),
@@ -88,7 +88,8 @@ impl Project {
                 git_executable: self.git.clone(),
                 base_commit: self.base.clone(),
                 model_peer_executable: PathBuf::from(env!("CARGO_BIN_EXE_vibemux_model_fixture")),
-                cc_switch_database: self.receipts.clone(),
+                cc_switch_database: Some(self.receipts.clone()),
+                aag_gateway: None,
                 planner: role("planner", TaskBinding::HttpJson),
                 worker: role(mode, TaskBinding::HttpJson),
                 reviewer: role("reviewer", TaskBinding::JsonRpc),
@@ -559,7 +560,9 @@ async fn cancellation_leaves_no_running_or_successful_run_and_reaps_all_children
 async fn cancel_during_review_preserves_worker_completion_observation_and_cancels_local_task() {
     let project = Project::new();
     let mut config = project.config("valid");
-    config.supervisor.reviewer.selection.provider_id = "hang".into();
+    if let ModelPeerConfig::Legacy { selection, .. } = &mut config.supervisor.reviewer {
+        selection.provider_id = "hang".into();
+    }
     let server = DaemonControlServer::start_for_paths_with_supervisor(
         &project.paths,
         PluginStartup::default(),

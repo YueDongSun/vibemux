@@ -1,26 +1,12 @@
-use serde::Deserialize;
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use vibemux_a2a::{
     task_contract::PeerCredential,
     task_runtime::TaskRuntime,
     task_server::{TaskServer, TaskServerConfig},
 };
-use vibemux_model_peer::provider::{ProviderSelection, inventory, load_provider};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Bootstrap {
-    mode: String,
-    cc_switch_database: PathBuf,
-    #[serde(default)]
-    selection: Option<ProviderSelection>,
-    #[serde(default)]
-    peer_id: Option<String>,
-    #[serde(default)]
-    bearer_token: Option<String>,
-}
+use vibemux_model_peer::{bootstrap::Bootstrap, provider::inventory};
 
 #[tokio::main]
 async fn main() {
@@ -39,35 +25,32 @@ async fn run() -> Result<(), String> {
     if line.len() > 16 * 1024 {
         return Err("peer_input_too_large".to_string());
     }
-    let bootstrap: Bootstrap =
-        serde_json::from_str(&line).map_err(|_| "peer_invalid_bootstrap".to_string())?;
+    let bootstrap = Bootstrap::parse(line.as_bytes()).map_err(str::to_string)?;
     match bootstrap.mode.as_str() {
         "inventory" => {
-            let items =
-                tokio::task::spawn_blocking(move || inventory(&bootstrap.cc_switch_database))
-                    .await
-                    .map_err(|_| "peer_worker_failed".to_string())?
-                    .map_err(|e| e.code().to_string())?;
+            let database = bootstrap
+                .cc_switch_database
+                .ok_or("peer_provider_required")?;
+            let items = tokio::task::spawn_blocking(move || inventory(&database))
+                .await
+                .map_err(|_| "peer_worker_failed".to_string())?
+                .map_err(|e| e.code().to_string())?;
             println!(
                 "{}",
                 serde_json::to_string(&items).map_err(|_| "peer_encoding_failed".to_string())?
             );
         }
         "probe" => {
-            let selection = bootstrap
-                .selection
-                .ok_or_else(|| "peer_provider_required".to_string())?;
-            let provider = tokio::task::spawn_blocking(move || {
-                load_provider(&bootstrap.cc_switch_database, &selection)
-            })
-            .await
-            .map_err(|_| "peer_worker_failed".to_string())?
-            .map_err(|e| e.code().to_string())?;
+            let output_tokens = bootstrap.probe_output_tokens();
+            let provider = tokio::task::spawn_blocking(move || bootstrap.load_provider())
+                .await
+                .map_err(|_| "peer_worker_failed".to_string())?
+                .map_err(|e| e.code().to_string())?;
             match provider
                 .complete_json(
                     "Return only valid JSON. Do not include reasoning or markdown.",
                     "Return exactly {\"ok\":true}.",
-                    1024,
+                    output_tokens,
                 )
                 .await
             {
@@ -82,28 +65,31 @@ async fn run() -> Result<(), String> {
             }
         }
         "serve" => {
-            let selection = bootstrap
-                .selection
-                .ok_or_else(|| "peer_provider_required".to_string())?;
-            let provider = tokio::task::spawn_blocking(move || {
-                load_provider(&bootstrap.cc_switch_database, &selection)
-            })
-            .await
-            .map_err(|_| "peer_worker_failed".to_string())?
-            .map_err(|e| e.code().to_string())?;
             let peer_id = bootstrap
                 .peer_id
+                .clone()
                 .ok_or_else(|| "peer_identity_required".to_string())?;
             let bearer_token = bootstrap
                 .bearer_token
+                .clone()
                 .ok_or_else(|| "peer_auth_required".to_string())?;
-            let runtime = TaskRuntime::start(
-                Arc::new(vibemux_model_peer::executor::ModelExecutor {
-                    provider: Arc::new(provider),
-                }),
-                2,
-            )
-            .map_err(|e| e.code().to_string())?;
+            let executor = tokio::task::spawn_blocking(move || {
+                use vibemux_model_peer::{bound_role::BoundModel, executor::ModelExecutor};
+                if let Some(route) = bootstrap.bound_role {
+                    BoundModel::new(route)
+                        .map(|provider| ModelExecutor::Bound(Box::new(provider)))
+                        .map_err(|e| e.code().to_string())
+                } else {
+                    bootstrap
+                        .load_provider()
+                        .map(|provider| ModelExecutor::Provider(Arc::new(provider)))
+                        .map_err(|e| e.code().to_string())
+                }
+            })
+            .await
+            .map_err(|_| "peer_worker_failed".to_string())??;
+            let runtime =
+                TaskRuntime::start(Arc::new(executor), 2).map_err(|e| e.code().to_string())?;
             let server = TaskServer::start(
                 TaskServerConfig {
                     peer_id: peer_id.clone(),
