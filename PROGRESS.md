@@ -8524,3 +8524,19 @@ prepare-only-upgrade paths; ruff/mypy(scoped)/check_public_artifacts clean.
   daemon-rejected configs, hit-test order, permission/merge defects,
   lost panning — were fixed and re-verified). Launchers create the
   dispatch config on first run after one explicit paid-call confirmation.
+
+### 2026-11-18 — macOS local app installation
+
+The macOS installer builds the native console and WebUI with their matched
+release companions, including the CLI, daemon, trampoline, Supervisor and
+model peer. It signs the nested executables and seals both bundles before
+replacing either app. A reinstall retains the previous pair. The WebUI Finder
+launcher uses the selected project's authentication settings and opens its
+own bound loopback listener. The app guides users through setting up a
+private per-project token on first use.
+
+On macOS arm64, both staged apps passed `codesign --verify --deep --strict`.
+Each installed CLI started and stopped its sibling daemon, returned workspace
+status, and completed a DSH fixture turn. Each installed Supervisor completed
+a synthetic planner/worker/reviewer job. Reinstallation preserved the prior
+bundles. The local signatures are ad hoc.

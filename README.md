@@ -127,6 +127,29 @@ cargo build --release -p vibemuxd --bin vibemuxd -p vibemux_cli --bin vibemuxctl
 .\scripts\benchmark_daemon_start.ps1 -project_root C:\path\to\test_project -sample_count 20
 ```
 
+### Install the macOS apps
+
+Quit the running apps and build both from the same checkout with Python 3.12,
+the pinned Rust toolchain, Xcode Command Line Tools and the monitor's Node/npm
+toolchain:
+
+```sh
+python3.12 scripts/install_macos_apps.py
+```
+
+The installer builds the Web UI and locked release binaries, signs and verifies
+both bundles locally, and installs them in `~/Applications`. Use
+`--applications-dir` to stage a test install and `--target-dir` to reuse an
+existing build directory. Each bundle carries its own CLI, daemon, launch
+trampoline and peers. A reinstall prints the backup directory containing the
+previous pair. To roll back, quit the apps, move the current pair aside, and
+move the two backed-up apps into their original directory.
+
+**VibeMux** opens the native central console. **VibeMux WebUI** lets you choose
+a project folder, starts its daemon if needed and opens the monitor in your
+browser. For web authentication, project selection and shutdown, see
+[the WebUI launcher guide](docs/vibemux_web.md#launch-from-finder-on-macos).
+
 ## Harness dispatch (pre-alpha, ADR 029)
 
 A running daemon can send one prompt to an installed Codex or Claude CLI, capture its structured output, and record the outcome as a canonical Task/Run. Dispatch is off until you create `.vibemux/harness_dispatch.json`. The daemon reads it once at startup, so restart the daemon after editing it. Example (adjust the executable paths):
