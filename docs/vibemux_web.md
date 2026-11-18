@@ -92,6 +92,26 @@ ACL policy (current user, SYSTEM, and Administrators; no other principals); on
 POSIX private files and directories require current-user ownership and modes
 600/700. Existing insecure directories fail closed rather than being adopted.
 
+### Launch from Finder on macOS
+
+Open **VibeMux WebUI** and select the project. An explicit `VIBEMUX_PROJECT`
+or `VIBEMUX_WORKSPACE` environment variable selects a folder directly. The
+launcher reads existing project settings and starts the bundled web service.
+It opens the listener address reported by that child after a successful bind.
+Quitting the app interrupts its own web child and waits for shutdown. The
+project daemon keeps its independent lifecycle.
+
+For a new project, the app asks before enabling local page mode on
+`127.0.0.1:8420`. It stores a separate random 256-bit token for each canonical
+project path in a user-owned `~/Library/Application Support/VibeMux WebUI/Tokens`
+directory with mode 0700. Token files use mode 0600. The new project config
+contains only the file reference. Existing protected projects keep their auth
+policy and need the authenticated browser described below. A legacy config that
+references a missing `VIBEMUX_WEB_TOKEN` prompts before creating a private
+replacement. Rotating an existing instance token signs out enrolled devices.
+The launcher passes the operator's process environment to the bundled tools
+so configured secret references and harnesses retain their usual resolution.
+
 ## Authentication and enrollment
 
 **By default every HTTP route requires the instance bearer**, including HTML,
