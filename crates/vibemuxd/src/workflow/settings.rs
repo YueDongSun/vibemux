@@ -179,6 +179,85 @@ pub struct VerifierConfig {
     pub environment_names: Vec<String>,
 }
 
+/// An operator verifier pinned independently of the workflow's slot configuration.
+#[derive(Clone)]
+pub(crate) struct PinnedVerifier {
+    pub(super) config: VerifierConfig,
+    pub(super) directory: PathBuf,
+    pub(super) executable: PathBuf,
+    pub(crate) digest: Sha256Digest,
+}
+
+impl fmt::Debug for PinnedVerifier {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PinnedVerifier")
+            .field("digest", &self.digest)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PinnedVerifier {
+    pub(crate) fn load(
+        config: &VerifierConfig,
+        canonical_root: &Path,
+    ) -> Result<Self, WorkflowError> {
+        validate_verifier(config)?;
+        let executable = trusted_file(&config.executable, canonical_root)?;
+        let directory = trusted_directory(&config.directory, canonical_root)?;
+        let digest = verifier_digest(&directory, config)?;
+        Ok(Self {
+            config: config.clone(),
+            directory,
+            executable,
+            digest,
+        })
+    }
+
+    pub(crate) fn check_unchanged(&self) -> Result<(), WorkflowError> {
+        check_verifier_digest(&self.directory, &self.config, self.digest)
+    }
+}
+
+fn validate_verifier(config: &VerifierConfig) -> Result<(), WorkflowError> {
+    if !(MIN_VERIFIER_TIMEOUT_MS..=MAX_VERIFIER_TIMEOUT_MS).contains(&config.timeout_ms)
+        || config.suites.is_empty()
+        || config.suites.len() > MAX_SUITES
+    {
+        return Err(WorkflowError::ConfigInvalid);
+    }
+    if config.environment_names.len() > MAX_ENVIRONMENT_NAMES
+        || !config.environment_names.iter().all(|name| {
+            !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        })
+    {
+        return Err(WorkflowError::ConfigInvalid);
+    }
+    for arguments in config.suites.values() {
+        if arguments.is_empty()
+            || arguments.len() > MAX_SUITE_ARGUMENTS
+            || arguments.iter().any(|argument| {
+                argument.is_empty()
+                    || argument.len() > MAX_ARGUMENT_BYTES
+                    || argument.chars().any(char::is_control)
+            })
+            || !arguments
+                .iter()
+                .any(|argument| argument.contains(CANDIDATE_PLACEHOLDER))
+            || !arguments
+                .iter()
+                .any(|argument| argument.contains(OUT_PLACEHOLDER))
+        {
+            return Err(WorkflowError::ConfigInvalid);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CandidateLimits {
@@ -237,11 +316,19 @@ impl LoadedWorkflowConfig {
     /// Recomputes the verifier digest; a difference means the trusted
     /// verifier changed under a running daemon.
     pub fn check_verifier_unchanged(&self) -> Result<(), WorkflowError> {
-        let current = verifier_digest(&self.verifier_directory, &self.config.verifier)?;
-        if current == self.verifier_digest {
-            Ok(())
-        } else {
-            Err(WorkflowError::VerifierChanged)
+        check_verifier_digest(
+            &self.verifier_directory,
+            &self.config.verifier,
+            self.verifier_digest,
+        )
+    }
+
+    pub(super) fn pinned_verifier(&self) -> PinnedVerifier {
+        PinnedVerifier {
+            config: self.config.verifier.clone(),
+            directory: self.verifier_directory.clone(),
+            executable: self.verifier_executable.clone(),
+            digest: self.verifier_digest,
         }
     }
 }
@@ -257,17 +344,15 @@ pub fn load_workflow_config(
         serde_json::from_slice(&bytes).map_err(|_| WorkflowError::ConfigInvalid)?;
     validate(&config)?;
     let git_executable = trusted_file(&config.git_executable, canonical_root)?;
-    let verifier_executable = trusted_file(&config.verifier.executable, canonical_root)?;
-    let verifier_directory = trusted_directory(&config.verifier.directory, canonical_root)?;
-    let verifier_digest = verifier_digest(&verifier_directory, &config.verifier)?;
+    let verifier = PinnedVerifier::load(&config.verifier, canonical_root)?;
     let digest = Sha256Digest::of_fields(CONFIG_DIGEST_DOMAIN, &[&bytes]);
     Ok(LoadedWorkflowConfig {
         config,
         digest,
-        verifier_digest,
+        verifier_digest: verifier.digest,
         git_executable,
-        verifier_directory,
-        verifier_executable,
+        verifier_directory: verifier.directory,
+        verifier_executable: verifier.executable,
     })
 }
 
@@ -277,24 +362,9 @@ fn validate(config: &WorkflowConfig) -> Result<(), WorkflowError> {
         || config.slots.is_empty()
         || config.slots.len() > MAX_SLOTS
         || !(MIN_HEARTBEAT_MS..=MAX_HEARTBEAT_MS).contains(&config.heartbeat_ms)
-        || !(MIN_VERIFIER_TIMEOUT_MS..=MAX_VERIFIER_TIMEOUT_MS)
-            .contains(&config.verifier.timeout_ms)
-        || config.verifier.suites.is_empty()
-        || config.verifier.suites.len() > MAX_SUITES
         || config
             .content_retention_days
             .is_some_and(|days| days == 0 || days > MAX_RETENTION_DAYS)
-    {
-        return Err(invalid());
-    }
-    if config.verifier.environment_names.len() > MAX_ENVIRONMENT_NAMES
-        || !config.verifier.environment_names.iter().all(|name| {
-            !name.is_empty()
-                && name.len() <= 64
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-        })
     {
         return Err(invalid());
     }
@@ -324,24 +394,6 @@ fn validate(config: &WorkflowConfig) -> Result<(), WorkflowError> {
             slot.route_role,
             RouteRole::WorkerA | RouteRole::WorkerB | RouteRole::Reviewer
         ) {
-            return Err(invalid());
-        }
-    }
-    for arguments in config.verifier.suites.values() {
-        if arguments.is_empty()
-            || arguments.len() > MAX_SUITE_ARGUMENTS
-            || arguments.iter().any(|argument| {
-                argument.is_empty()
-                    || argument.len() > MAX_ARGUMENT_BYTES
-                    || argument.chars().any(char::is_control)
-            })
-            || !arguments
-                .iter()
-                .any(|argument| argument.contains(CANDIDATE_PLACEHOLDER))
-            || !arguments
-                .iter()
-                .any(|argument| argument.contains(OUT_PLACEHOLDER))
-        {
             return Err(invalid());
         }
     }
@@ -498,6 +550,18 @@ fn trusted_directory(path: &Path, canonical_root: &Path) -> Result<PathBuf, Work
     Ok(canonical)
 }
 
+fn check_verifier_digest(
+    directory: &Path,
+    config: &VerifierConfig,
+    expected: Sha256Digest,
+) -> Result<(), WorkflowError> {
+    if verifier_digest(directory, config)? == expected {
+        Ok(())
+    } else {
+        Err(WorkflowError::VerifierChanged)
+    }
+}
+
 /// Digest of every verifier file (relative path and content hash) and the
 /// suite argv templates. Symlinks and special files are refused.
 fn verifier_digest(
@@ -641,6 +705,41 @@ mod tests {
     }
 
     #[test]
+    fn standalone_verifier_requires_trusted_paths_and_rechecks_its_files() {
+        let parent = tempfile::tempdir().expect("scratch");
+        let root = parent.path().join("project");
+        let directory = parent.path().join("suites");
+        std::fs::create_dir(&root).expect("project");
+        std::fs::create_dir(&directory).expect("suites");
+        let root = root.canonicalize().expect("canonical project");
+        let executable = parent.path().join("interpreter");
+        std::fs::write(&executable, b"fixture").expect("interpreter");
+        let script = directory.join("run.mjs");
+        std::fs::write(&script, b"first suite").expect("suite");
+        let mut config: VerifierConfig =
+            serde_json::from_value(config_json(&directory, &executable)["verifier"].clone())
+                .expect("verifier config");
+        let pinned = PinnedVerifier::load(&config, &root).expect("standalone pin");
+        pinned.check_unchanged().expect("unchanged");
+        std::fs::write(script, b"new suite").expect("replace suite");
+        assert_eq!(
+            pinned.check_unchanged(),
+            Err(WorkflowError::VerifierChanged)
+        );
+        config.directory = root.clone();
+        assert!(matches!(
+            PinnedVerifier::load(&config, &root),
+            Err(WorkflowError::Untrusted)
+        ));
+        config.directory = directory;
+        config.environment_names = vec!["invalid name".to_string()];
+        assert!(matches!(
+            PinnedVerifier::load(&config, &root),
+            Err(WorkflowError::ConfigInvalid)
+        ));
+    }
+
+    #[test]
     fn slots_must_bind_worker_or_reviewer_roles_and_suites_need_placeholders() {
         let outside = tempfile::tempdir().expect("outside");
         let executable = outside.path().join("tool.exe");
@@ -651,7 +750,10 @@ mod tests {
         let mut value = config_json(outside.path(), &executable);
         value["verifier"]["suites"]["api"] = json!(["run.mjs"]);
         let config: WorkflowConfig = serde_json::from_value(value).expect("shape");
-        assert_eq!(validate(&config), Err(WorkflowError::ConfigInvalid));
+        assert_eq!(
+            validate_verifier(&config.verifier),
+            Err(WorkflowError::ConfigInvalid)
+        );
         let mut value = config_json(outside.path(), &executable);
         value["unknown"] = json!(true);
         assert!(serde_json::from_value::<WorkflowConfig>(value).is_err());

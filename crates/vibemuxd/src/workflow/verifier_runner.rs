@@ -24,7 +24,8 @@ use vibemux_workflow::{
 use super::{
     error::WorkflowError,
     settings::{
-        CANDIDATE_PLACEHOLDER, LoadedWorkflowConfig, OUT_PLACEHOLDER, VERIFIER_DIR_PLACEHOLDER,
+        CANDIDATE_PLACEHOLDER, LoadedWorkflowConfig, OUT_PLACEHOLDER, PinnedVerifier,
+        VERIFIER_DIR_PLACEHOLDER,
     },
 };
 use crate::bounded_file::read_regular_file;
@@ -70,17 +71,32 @@ pub(crate) async fn run_suites(
     subject: &Path,
     scratch: &Path,
 ) -> Result<SuiteRun, WorkflowError> {
-    config.check_verifier_unchanged()?;
+    run_pinned_suites(
+        &config.pinned_verifier(),
+        trampoline,
+        suites,
+        subject,
+        scratch,
+    )
+    .await
+}
+
+pub(crate) async fn run_pinned_suites(
+    verifier: &PinnedVerifier,
+    trampoline: &Path,
+    suites: &[SpecIdentifier],
+    subject: &Path,
+    scratch: &Path,
+) -> Result<SuiteRun, WorkflowError> {
+    verifier.check_unchanged()?;
     let subject_text = child_path_text(subject).ok_or(WorkflowError::Verifier)?;
-    let verifier_text =
-        child_path_text(&config.verifier_directory).ok_or(WorkflowError::Verifier)?;
+    let verifier_text = child_path_text(&verifier.directory).ok_or(WorkflowError::Verifier)?;
     std::fs::create_dir_all(scratch).map_err(|_| WorkflowError::Verifier)?;
     let mut results = Vec::with_capacity(suites.len());
     let mut tool_versions = BTreeMap::new();
     for suite_id in suites {
-        let template = config
+        let template = verifier
             .config
-            .verifier
             .suites
             .get(suite_id)
             .ok_or(WorkflowError::Verifier)?;
@@ -96,9 +112,8 @@ pub(crate) async fn run_suites(
             })
             .collect();
         let mut command = vec![
-            config
+            verifier
                 .config
-                .verifier
                 .executable
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -107,7 +122,7 @@ pub(crate) async fn run_suites(
         ];
         command.extend(template.iter().cloned());
         let started = Instant::now();
-        let exit_code = run_one(config, trampoline, arguments, scratch).await;
+        let exit_code = run_one(verifier, trampoline, arguments, scratch).await;
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let output = read_result(&out);
         let _ = std::fs::remove_file(&out);
@@ -130,7 +145,7 @@ pub(crate) async fn run_suites(
 /// Exit code of the contained verifier, or `None` when it could not start,
 /// timed out, or was killed.
 async fn run_one(
-    config: &LoadedWorkflowConfig,
+    verifier: &PinnedVerifier,
     trampoline: &Path,
     arguments: Vec<String>,
     working_directory: &Path,
@@ -139,13 +154,13 @@ async fn run_one(
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    names.extend(config.config.verifier.environment_names.iter().cloned());
+    names.extend(verifier.config.environment_names.iter().cloned());
     let environment = resolve_environment(&names).ok()?;
     let plan = LaunchPlan {
         trampoline: trampoline.to_path_buf(),
-        executable: PathBuf::from(child_path_text(&config.verifier_executable)?),
+        executable: PathBuf::from(child_path_text(&verifier.executable)?),
         spec: LaunchSpec {
-            executable: config.verifier_executable.clone(),
+            executable: verifier.executable.clone(),
             arguments,
             environment_names: names,
         },
@@ -153,7 +168,7 @@ async fn run_one(
     };
     let mut process = NativeProcess::spawn(&plan, environment).await.ok()?;
     process.close_stdin();
-    let deadline = Instant::now() + Duration::from_millis(config.config.verifier.timeout_ms);
+    let deadline = Instant::now() + Duration::from_millis(verifier.config.timeout_ms);
     let drained = tokio::time::timeout_at(deadline, async {
         let mut buffer = vec![0_u8; STDOUT_CHUNK_BYTES];
         loop {
