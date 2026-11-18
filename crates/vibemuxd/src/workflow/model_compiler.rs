@@ -6,15 +6,16 @@ use tokio::sync::watch;
 use uuid::Uuid;
 use vibemux_workflow::{
     Sha256Digest, SpecIdentifier,
-    gateway::{GatewayConfig, RouteRole},
+    gateway::{GatewayConfig, LiveAdmission, RouteRole},
     model_call::{ModelCallAdmission, ModelCallRequest, compile_task_candidates},
     planning_templates::PlanningTemplateSet,
     policy::OperatorPolicy,
 };
 
 use super::{
+    aag_gateway::{Aag_Call_Class, Aag_Credential, Aag_Model_Gateway},
     error::WorkflowError,
-    model_runtime::{ModelGateway, run_model_call},
+    model_runtime::{AagModelGateway, ModelGateway, run_model_call},
     request::WorkflowRequest,
     runtime::WorkflowSetup,
 };
@@ -33,6 +34,40 @@ pub trait WorkflowModelGatewayFactory: Send + Sync {
         config: &GatewayConfig,
         config_digest: Sha256Digest,
     ) -> Result<Arc<dyn ModelGateway>, WorkflowError>;
+}
+
+/// Installed only for a pinned configuration explicitly requiring bound v2 receipts.
+/// Construction performs no credential lookup, socket I/O or model call.
+pub(crate) struct BoundReceiptGatewayFactory;
+
+impl WorkflowModelGatewayFactory for BoundReceiptGatewayFactory {
+    fn for_workflow(
+        &self,
+        workflow_id: Uuid,
+        config: &GatewayConfig,
+        config_digest: Sha256Digest,
+    ) -> Result<Arc<dyn ModelGateway>, WorkflowError> {
+        if config.live_admission != LiveAdmission::BoundReceiptV2 {
+            return Err(WorkflowError::Dispatch {
+                code: "gateway_live_attestation_unavailable".into(),
+            });
+        }
+        let credential =
+            Aag_Credential::named(config).map_err(|error| WorkflowError::Dispatch {
+                code: error.code().into(),
+            })?;
+        let gateway =
+            Aag_Model_Gateway::new(config.clone(), config_digest, credential).map_err(|error| {
+                WorkflowError::Dispatch {
+                    code: error.code().into(),
+                }
+            })?;
+        Ok(Arc::new(AagModelGateway::new(
+            gateway,
+            workflow_id,
+            Aag_Call_Class::Live,
+        )))
+    }
 }
 
 pub(crate) async fn compile_missing_specs(

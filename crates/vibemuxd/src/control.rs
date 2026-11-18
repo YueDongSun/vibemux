@@ -2911,7 +2911,7 @@ fn remote_error(code: String) -> ControlError {
         "control_invalid_request" => ControlError::InvalidRequest,
         "control_unauthorized" => ControlError::Unauthorized,
         "control_unsupported_version" => ControlError::UnsupportedVersion,
-        _ if code.starts_with("terminal_")
+        _ if (code.starts_with("terminal_") || code.starts_with("gateway_"))
             && code.len() <= 80
             && code
                 .bytes()
@@ -4129,6 +4129,12 @@ mod tests {
     /// canonical frame errors still surface as their typed variants.
     #[test]
     fn store_side_error_code_round_trips_to_client() {
+        let gateway = crate::workflow::aag_gateway::Aag_Gateway_Error::LiveAttestationUnavailable;
+        assert_eq!(remote_error(gateway.code().into()).code(), gateway.code());
+        assert_eq!(
+            remote_error("gateway_credential_invalid: untrusted text".into()).code(),
+            "control_remote_error"
+        );
         let passthrough = remote_error("store_database_error".to_string());
         assert_eq!(
             passthrough,
