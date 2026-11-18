@@ -193,6 +193,24 @@ def test_tmux_launch_keeps_target_as_multiple_arguments(tmp_path: Path) -> None:
     assert location.pane_id == "%42"
 
 
+def test_tmux_inventory_preserves_the_owning_session_and_pane_state() -> None:
+    rows = "%42\tproject_1\t0\t/work/run\tworker\toutput\n%7\tother\t1\t/tmp\tdone\n"
+    runner = RecordingRunner([CommandResult(0, rows)])
+    backend = TmuxBackend("tmux", "vibemux_test", runner)
+
+    assert backend.list() == [
+        Pane("%42", "/work/run", "worker\toutput", "project_1", True),
+        Pane("%7", "/tmp", "done", "other", False),
+    ]
+    assert runner.calls[0].args[-1].split("\t") == [
+        "#{pane_id}",
+        "#{session_name}",
+        "#{pane_dead}",
+        "#{pane_current_path}",
+        "#{pane_title}",
+    ]
+
+
 def test_storage_migrates_and_round_trips_base_commit(tmp_path: Path) -> None:
     database = tmp_path / "legacy.sqlite3"
     connection = sqlite3.connect(database)
