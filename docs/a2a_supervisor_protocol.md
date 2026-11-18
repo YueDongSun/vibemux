@@ -102,7 +102,7 @@ The first supported supervisor recipe is a structured-data artifact workflow. It
 
 The description is at most 2 KiB; input and expected result are at most 4 KiB each. At most two repair attempts are allowed. The expected result stays in the supervisor/local verifier and is not supplied as the answer to the worker. The reviewer sees the task, input and candidate. Both a positive independent review and an exact local result check are required.
 
-Protobuf Struct represents JSON numbers as floating point. Schema counters accept exact integral numeric values only, including `1.0`; fractional counters are rejected. Structured-result comparison treats `1` and `1.0` as the same JSON number, without epsilon tolerances or clipping. Integer-valued inputs/results must stay within the exact interoperable range `[-(2^53-1), 2^53-1]`.
+Protobuf Struct represents JSON numbers as floating point. Schema counters accept exact integral numeric values only, including `1.0`; fractional counters are rejected. Structured-result comparison treats `1` and `1.0` as the same JSON number, without epsilon tolerances or clipping. The model peer renders exactly representable integral Protobuf numbers as integers before sending structured inputs or candidate data to the planner, worker or reviewer. Fractions and strings retain their values. Integer-valued inputs/results must stay within the exact interoperable range `[-(2^53-1), 2^53-1]`.
 
 ## Explicit configuration and commands
 

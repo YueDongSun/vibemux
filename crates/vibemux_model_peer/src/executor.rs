@@ -42,8 +42,7 @@ impl TaskExecutor for ModelExecutor {
         if *cancellation.borrow() {
             return Ok(TaskExecution::Canceled);
         }
-        let prompt = serde_json::to_string(&request.payload)
-            .map_err(|_| TaskGatewayError::InvalidRequest)?;
+        let prompt = model_prompt(&request.payload)?;
         let completion = async {
             match self {
                 Self::Provider(provider) => provider
@@ -107,5 +106,46 @@ impl TaskExecutor for ModelExecutor {
         let artifact = TaskArtifact::data(uuid::Uuid::new_v4().to_string(), result);
         artifact.validate()?;
         Ok(TaskExecution::Completed(vec![artifact]))
+    }
+}
+
+fn model_prompt(payload: &Value) -> Result<String, TaskGatewayError> {
+    // A2A Data uses Protobuf Struct doubles. Render safe integral values
+    // consistently with the supervisor's exact local JSON comparison.
+    fn restore_integers(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(restore_integers),
+            Value::Object(items) => items.values_mut().for_each(restore_integers),
+            Value::Number(number) if number.is_f64() => {
+                if let Some(n) = number.as_f64()
+                    && n.fract() == 0.0
+                    && n.abs() <= 9_007_199_254_740_991.0
+                {
+                    *number = serde_json::Number::from(n as i64);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut input = payload.clone();
+    restore_integers(&mut input);
+    serde_json::to_string(&input).map_err(|_| TaskGatewayError::InvalidRequest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn protobuf_integer_indices_reach_the_reviewer_as_json_integers() {
+        let original = json!({"candidate_result":{"walls":[3.0,5.0],"position":-1.0,"ratio":0.125,
+            "big":9_007_199_254_740_992.0,"source":"let index = 2.0;"}});
+        let rendered = model_prompt(&original).expect("valid prompt");
+        let candidate: Value = serde_json::from_str(&rendered).expect("JSON");
+        let candidate = &candidate["candidate_result"];
+        assert_eq!(candidate["walls"][0].as_i64(), Some(3));
+        assert_eq!(candidate["position"].as_i64(), Some(-1));
+        assert_eq!(candidate["ratio"].as_f64(), Some(0.125));
+        assert!(candidate["big"].is_f64());
+        assert_eq!(candidate["source"], "let index = 2.0;");
     }
 }
