@@ -122,6 +122,9 @@ pub fn run_gui(
             config.window_size.height as f32,
         ])
         .with_min_inner_size([960.0, 600.0]);
+    // Preserve the app bundle's multi-resolution Dock icon on macOS.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(eframe::egui::IconData::default());
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
