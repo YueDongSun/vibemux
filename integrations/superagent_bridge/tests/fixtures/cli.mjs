@@ -64,7 +64,7 @@ if (args.join(' ') === '--format text workflow --help') {
   } else if (group === 'daemon' && verb === 'health') {
     if (scenario === 'next_daemon_down') fail('daemon_not_running');
     else print({ ok: true, status: 'running', healthy: true, process_id: 123,
-      store_schema_version: nextBackend ? 11 : 9, queue_capacity: 64,
+      store_schema_version: nextBackend ? 15 : 9, queue_capacity: 64,
       queue_depth: 0, queue_high_watermark: 0, queue_saturated: false });
   } else if (group === 'slots' && verb === 'list') {
     if (scenario === 'legacy_unconfigured') fail('workflow_unconfigured');

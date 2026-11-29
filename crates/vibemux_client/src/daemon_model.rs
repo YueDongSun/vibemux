@@ -43,6 +43,12 @@ pub fn unavailable(code: &str) -> Unavailable {
         | "workflow_unconfigured"
         | "decision_not_configured" => "not configured",
         "dsh_session_not_found" => "no DSH session is open",
+        "workflow_compiler_unavailable" => "workflow compiler is not configured or unavailable",
+        "workflow_verifier_changed" => "verifier changed; re-verify workflow configuration",
+        "workflow_operation_not_found" => "no durable goal operation matches that event id",
+        "store_schema_lineage_incompatible" => {
+            "database schema belongs to an incompatible branch lineage"
+        }
         // A descriptor whose endpoint is gone: a crashed or hung daemon.
         "control_endpoint_unavailable"
         | "control_deadline_exceeded"
@@ -143,6 +149,35 @@ pub struct SlotsView {
     pub rows: Vec<String>,
 }
 
+/// Content-free Control v18 workflow readiness diagnostic. Raw slot catalogs
+/// are dropped so paths and internal evidence references never leave the daemon.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkflowReadinessView {
+    pub configured: bool,
+    pub compiler_available: bool,
+    pub start_ready: bool,
+    pub blockers: Vec<String>,
+}
+
+/// One bounded, content-free workflow summary from Control v18 `workflow_list`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkflowRow {
+    pub workflow_id: String,
+    pub short_id: String,
+    pub workflow_key: String,
+    pub phase: String,
+    pub version: u64,
+    pub evidence_class: String,
+    pub updated_at_ms: u64,
+    pub failure_code: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkflowList {
+    pub rows: Vec<WorkflowRow>,
+    pub more: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DecisionRow {
     pub decision_id: String,
@@ -196,6 +231,8 @@ pub struct DaemonView {
     pub task_detail: Option<Section<TaskDetailView>>,
     pub dsh: Section<DshView>,
     pub slots: Section<SlotsView>,
+    pub workflow_readiness: Section<WorkflowReadinessView>,
+    pub workflows: Section<WorkflowList>,
     /// Newest first.
     pub decisions: Section<Vec<DecisionRow>>,
 }
@@ -213,6 +250,8 @@ impl DaemonView {
             task_detail: None,
             dsh: Section::Waiting,
             slots: Section::Waiting,
+            workflow_readiness: Section::Waiting,
+            workflows: Section::Waiting,
             decisions: Section::Waiting,
         }
     }
@@ -232,6 +271,8 @@ impl DaemonView {
             task_detail: None,
             dsh: Section::Unavailable(reason.clone()),
             slots: Section::Unavailable(reason.clone()),
+            workflow_readiness: Section::Unavailable(reason.clone()),
+            workflows: Section::Unavailable(reason.clone()),
             decisions: Section::Unavailable(reason.clone()),
         }
     }
@@ -420,6 +461,68 @@ pub fn project_slots(value: &serde_json::Value) -> SlotsView {
                     .collect()
             })
             .unwrap_or_default(),
+    }
+}
+
+/// Projects only allowlisted readiness flags and blocker codes from Control
+/// v18 `workflow_readiness`, intentionally omitting raw `slots`.
+#[must_use]
+pub fn project_workflow_readiness(value: &serde_json::Value) -> WorkflowReadinessView {
+    let blockers = value["blockers"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(safe_text))
+                .take(32)
+                .collect()
+        })
+        .unwrap_or_default();
+    WorkflowReadinessView {
+        configured: value["configured"].as_bool() == Some(true),
+        compiler_available: value["compiler_available"].as_bool() == Some(true),
+        start_ready: value["start_ready"].as_bool() == Some(true),
+        blockers,
+    }
+}
+
+/// Projects bounded workflow summaries from Control v18 `workflow_list`,
+/// sorted newest-updated first for display.
+#[must_use]
+pub fn project_workflows(value: &serde_json::Value) -> WorkflowList {
+    let text =
+        |field: &serde_json::Value| field.as_str().map_or_else(|| "-".to_string(), safe_text);
+    let mut rows: Vec<WorkflowRow> = value["workflows"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .take(32)
+                .map(|item| {
+                    let workflow_id = text(&item["workflow_id"]);
+                    WorkflowRow {
+                        short_id: short_id(&workflow_id),
+                        workflow_id,
+                        workflow_key: text(&item["workflow_key"]),
+                        phase: text(&item["phase"]),
+                        version: item["version"].as_u64().unwrap_or(0),
+                        evidence_class: text(&item["evidence_class"]),
+                        updated_at_ms: item["updated_at_ms"].as_u64().unwrap_or(0),
+                        failure_code: item["failure_code"].as_str().map(safe_text),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort_by(|left, right| {
+        right
+            .updated_at_ms
+            .cmp(&left.updated_at_ms)
+            .then_with(|| left.workflow_id.cmp(&right.workflow_id))
+    });
+    WorkflowList {
+        rows,
+        more: value["more"].as_bool() == Some(true),
     }
 }
 
@@ -616,14 +719,14 @@ mod tests {
         let health = project_health(&DaemonHealth {
             healthy: true,
             process_id: 99,
-            store_schema_version: 9,
+            store_schema_version: 15,
             queue_capacity: 64,
             queue_depth: 1,
             queue_high_watermark: 3,
             queue_saturated: false,
         });
         assert_eq!(health.status, "healthy");
-        assert_eq!(health.schema, "9");
+        assert_eq!(health.schema, "15");
         assert_eq!(health.queue, "1/64 (peak 3)");
         let routes = project_routes(&[DispatchCatalogEntry {
             harness: vibemux_harness::AgentKind::Codex,
@@ -653,5 +756,53 @@ mod tests {
         // oldest fell out of the bound.
         assert_eq!(ids, ["cccccccc", "bbbbbbbb"]);
         assert!(kept[1].consumed);
+    }
+
+    #[test]
+    fn workflow_readiness_and_list_allowlist_fields_and_sort_newest_first() {
+        let readiness = project_workflow_readiness(&serde_json::json!({
+            "schema_version": 1,
+            "configured": true,
+            "compiler_available": true,
+            "start_ready": false,
+            "blockers": ["gateway_live_attestation_unavailable\u{1b}[31m"],
+            "slots": {"secret_path": "/private/worktree/SECRET_MARKER"}
+        }));
+        assert!(readiness.configured);
+        assert!(readiness.compiler_available);
+        assert!(!readiness.start_ready);
+        assert_eq!(readiness.blockers.len(), 1);
+        assert!(!readiness.blockers[0].contains('\u{1b}'));
+        assert!(!format!("{readiness:?}").contains("SECRET_MARKER"));
+
+        let list = project_workflows(&serde_json::json!({
+            "schema_version": 1,
+            "workflows": [
+                {
+                    "workflow_id": "11111111-1111-4111-8111-111111111111",
+                    "workflow_key": "goal_older",
+                    "phase": "accepted",
+                    "version": 4,
+                    "evidence_class": "offline_fixture",
+                    "updated_at_ms": 1000,
+                    "failure_code": null
+                },
+                {
+                    "workflow_id": "22222222-2222-4222-8222-222222222222",
+                    "workflow_key": "goal_newer",
+                    "phase": "running",
+                    "version": 2,
+                    "evidence_class": "live_native",
+                    "updated_at_ms": 2000,
+                    "failure_code": null
+                }
+            ],
+            "more": true
+        }));
+        assert!(list.more);
+        assert_eq!(list.rows.len(), 2);
+        assert_eq!(list.rows[0].workflow_key, "goal_newer");
+        assert_eq!(list.rows[0].short_id, "22222222");
+        assert_eq!(list.rows[1].workflow_key, "goal_older");
     }
 }

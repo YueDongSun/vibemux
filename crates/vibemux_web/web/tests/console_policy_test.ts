@@ -85,7 +85,7 @@ test('labels and summaries are short and exact', () => {
   assert.equal(route_mode_label('probe_only'), 'Probe only');
   assert.equal(route_mode_label('disabled'), 'Disabled');
   assert.equal(
-    queue_summary({ healthy: true, store_schema_version: 9, queue_depth: 1, queue_capacity: 16, queue_high_watermark: 3, queue_saturated: true }),
+    queue_summary({ healthy: true, store_schema_version: 15, queue_depth: 1, queue_capacity: 16, queue_high_watermark: 3, queue_saturated: true }),
     '1/16 queued · peak 3 · saturated',
   );
   assert.equal(short_id('run_0123456789abcdef'), '01234567');

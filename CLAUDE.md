@@ -47,7 +47,7 @@ crates/vibemux_harness/            # AgentKind/LauncherKind/ProbeState + harness
 crates/vibemux_workflow/           # dual-track workflow contracts: TaskSpec validation, renderer, gates, broker rules, leases, optimizer (pure logic, no I/O; ADR 031)
 crates/vibemux_decision/           # decision port: questions, facts, answer validation, local rules, fallback resolver, config, records, peer wire (pure logic, no I/O; ADR 034)
 crates/vibemux_decision_peer/      # one-shot out-of-process decision peer: the only decision-API network client (TypeSafe Jev; ADR 034)
-crates/vibemux_store/              # SQLite migrations (schema 9: + harness projections, harness dispatch records, decision records, and the supervised-workflow records of ADRs 031/036-039) + repositories (bundled)
+crates/vibemux_store/              # SQLite migrations (schema 15: + harness projections, harness dispatch records, decision records, supervised-workflow records of ADRs 031/036-039, worker reports of ADR 057, and durable goal operations of ADR 074; lineage-guarded against unmerged schemas 11–14) + repositories (bundled)
 crates/vibemux_platform/           # Windows/POSIX process, IPC, and process-tree containment primitives + launch trampoline logic
 crates/vibemux_a2a/                # official A2A Rust SDK adapter (loopback only)
 crates/vibemux_plugin_protocol/    # M4.0 Protobuf v1 wire + manifest (+ optional terminal observation payload)
@@ -64,7 +64,7 @@ crates/vibemux_desktop/            # ADR 043 Tauri 2 desktop shell (the Svelte 5
 crates/vibemux_chat/web/           # ADR 056 optional browser-local Claude/Codex chat workspace (Svelte 5; not a Cargo workspace member, own npm lockfile)
 crates/vibemux_frontend/           # egui Supervisor Chat GUI (ADR 028) + Ratatui diagnostic TUI + DSH terminal surface + ASCII dump + read-only multi-pane console with content-free daemon views (ADR 041/042)
 crates/vibemux_workspace/          # Git worktree lifecycle, owner receipts, and cleanup
-crates/vibemuxd/                   # M3 daemon (writer worker + control IPC v10: health/plugin/harness/frontend/terminal/dispatch/workflow/dsh/decision ops, model-supervisor and contract-edit ops + harness dispatch, workflow, DSH, and decision services)
+crates/vibemuxd/                   # M3 daemon (writer worker + control IPC v18 (accepts v1–v11 and v18; refuses unmerged v12–v17): health/plugin/harness/frontend/terminal/dispatch/workflow/durable-goal/dsh/decision ops + harness dispatch, workflow, DSH, and decision services)
 crates/vibemux_cli/                # pre-alpha vibemuxctl lifecycle + harnesses/switch/dispatch/harness/workflow/dsh/decide/tasks/plugins/terminal/status/workspace/probe/ui client
 tests/                              # Python pytest suite
 scripts/                            # smoke, benchmark, public-artifact, and frontend-dependency checks + dual-track acceptance runner (verify_dual_track.py)
@@ -124,7 +124,7 @@ MSRV is **Rust 1.92.0** (pinned in `rust-toolchain.toml`). Build with the pinned
 .\target\debug\vibemuxctl.exe daemon inspect --project-root .
 .\target\debug\vibemuxctl.exe daemon stop   --project-root .
 
-# Harness orchestration (needs control protocol v3+; the daemon speaks v10 and accepts v1-v9 for older ops; daemon must be running):
+# Harness orchestration (needs control protocol v3+; the daemon speaks v18 and accepts v1–v11 for older ops; daemon must be running):
 .\target\debug\vibemux_probe.exe --write-cache --project-root .  # atomically writes the trusted detection cache to .vibemux\probe_cache.json (stdout report unchanged)
 .\target\debug\vibemuxctl.exe harnesses --project-root .          # live refresh from the probe cache
 .\target\debug\vibemuxctl.exe harnesses --cached --project-root . # persisted snapshot (no re-probe)

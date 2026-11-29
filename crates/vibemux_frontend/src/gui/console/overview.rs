@@ -136,6 +136,22 @@ fn daemon_rows(daemon: &DaemonView) -> Vec<(&'static str, String)> {
         ),
         ("DSH session", dsh),
         (
+            "Workflow ready",
+            match &daemon.workflow_readiness {
+                Section::Waiting => "Reading…".to_string(),
+                Section::Unavailable(reason) => reason.hint.clone(),
+                Section::Loaded(readiness) if readiness.start_ready => "ready".to_string(),
+                Section::Loaded(readiness) if !readiness.configured => "not configured".to_string(),
+                Section::Loaded(readiness) => {
+                    format!("blocked ({})", readiness.blockers.len())
+                }
+            },
+        ),
+        (
+            "Workflows",
+            count(&map_section(&daemon.workflows, |list| list.rows.len())),
+        ),
+        (
             "Decisions",
             count(&map_section(&daemon.decisions, Vec::len)),
         ),
@@ -161,7 +177,7 @@ mod tests {
         daemon.connection = "connected".into();
         daemon.health = Section::Loaded(HealthView {
             status: "healthy".into(),
-            schema: "9".into(),
+            schema: "15".into(),
             queue: "0 of 64".into(),
         });
         daemon.routes = Section::Loaded(Vec::new());

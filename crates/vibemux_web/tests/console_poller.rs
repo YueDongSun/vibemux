@@ -36,6 +36,8 @@ fn every_section_unavailable(snapshot: &ConsoleSnapshot, code: &str) -> bool {
         "routes",
         "dsh",
         "slots",
+        "workflow_readiness",
+        "workflows",
         "decisions",
     ]
     .iter()
@@ -75,6 +77,16 @@ async fn console_reads_a_real_daemon_and_reports_unconfigured_features() {
     assert!(not_configured(&snapshot.routes), "{:?}", snapshot.routes);
     assert!(not_configured(&snapshot.dsh), "{:?}", snapshot.dsh);
     assert!(not_configured(&snapshot.slots), "{:?}", snapshot.slots);
+    assert!(
+        matches!(&snapshot.workflow_readiness, ConsoleSection::Loaded { data } if !data.configured && !data.start_ready),
+        "{:?}",
+        snapshot.workflow_readiness
+    );
+    assert!(
+        matches!(&snapshot.workflows, ConsoleSection::Loaded { data } if data.rows.is_empty() && !data.truncated),
+        "{:?}",
+        snapshot.workflows
+    );
     assert!(
         matches!(&snapshot.decisions, ConsoleSection::Loaded { data } if data.rows.is_empty() && !data.truncated),
         "{:?}",

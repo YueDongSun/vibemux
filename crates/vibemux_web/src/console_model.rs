@@ -102,6 +102,27 @@ pub struct ConsoleSlots {
     pub routes: ConsoleList<ConsoleSlotRoute>,
 }
 
+/// Content-free Control v18 workflow readiness diagnostic; raw slot catalogs
+/// are excluded so internal paths and evidence refs never reach the browser.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ConsoleWorkflowReadiness {
+    pub configured: bool,
+    pub compiler_available: bool,
+    pub start_ready: bool,
+    pub blockers: ConsoleList<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ConsoleWorkflow {
+    pub workflow_id: String,
+    pub workflow_key: String,
+    pub phase: String,
+    pub version: u64,
+    pub evidence_class: String,
+    pub updated_at_ms: u64,
+    pub failure_code: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ConsoleDecision {
     pub decision_id: String,
@@ -124,6 +145,8 @@ pub struct ConsoleSnapshot {
     pub routes: ConsoleSection<ConsoleList<ConsoleRoute>>,
     pub dsh: ConsoleSection<BridgeDshStatus>,
     pub slots: ConsoleSection<ConsoleSlots>,
+    pub workflow_readiness: ConsoleSection<ConsoleWorkflowReadiness>,
+    pub workflows: ConsoleSection<ConsoleList<ConsoleWorkflow>>,
     /// Newest first.
     pub decisions: ConsoleSection<ConsoleList<ConsoleDecision>>,
 }
@@ -145,6 +168,8 @@ impl ConsoleSnapshot {
             routes: ConsoleSection::Waiting,
             dsh: ConsoleSection::Waiting,
             slots: ConsoleSection::Waiting,
+            workflow_readiness: ConsoleSection::Waiting,
+            workflows: ConsoleSection::Waiting,
             decisions: ConsoleSection::Waiting,
         }
     }
@@ -164,6 +189,8 @@ impl ConsoleSnapshot {
             routes: unavailable(code),
             dsh: unavailable(code),
             slots: unavailable(code),
+            workflow_readiness: unavailable(code),
+            workflows: unavailable(code),
             decisions: unavailable(code),
         }
     }
@@ -181,6 +208,12 @@ pub fn operator_hint(code: &str) -> &'static str {
         | "workflow_unconfigured"
         | "decision_not_configured" => "not configured",
         "dsh_session_not_found" => "no DSH session is open",
+        "workflow_compiler_unavailable" => "workflow compiler is not configured or unavailable",
+        "workflow_verifier_changed" => "verifier changed; re-verify workflow configuration",
+        "workflow_operation_not_found" => "no durable goal operation matches that event id",
+        "store_schema_lineage_incompatible" => {
+            "database schema belongs to an incompatible branch lineage"
+        }
         // A descriptor whose endpoint is gone: a crashed or hung daemon.
         "control_endpoint_unavailable"
         | "control_deadline_exceeded"
@@ -271,6 +304,61 @@ pub fn project_slots(value: &serde_json::Value) -> ConsoleSlots {
             }),
             MAX_CONSOLE_ROWS,
         ),
+    }
+}
+
+/// Projects only allowlisted readiness booleans and blocker codes from
+/// Control v18 `workflow_readiness`, intentionally dropping raw `slots`.
+#[must_use]
+pub fn project_workflow_readiness(value: &serde_json::Value) -> ConsoleWorkflowReadiness {
+    let blockers = value["blockers"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    ConsoleWorkflowReadiness {
+        configured: value["configured"].as_bool() == Some(true),
+        compiler_available: value["compiler_available"].as_bool() == Some(true),
+        start_ready: value["start_ready"].as_bool() == Some(true),
+        blockers: ConsoleList::bounded(
+            blockers
+                .iter()
+                .filter_map(|item| item.as_str().map(web_label)),
+            MAX_CONSOLE_ROWS,
+        ),
+    }
+}
+
+/// Projects bounded, content-free workflow summaries from Control v18
+/// `workflow_list`, sorted newest-updated first for display.
+#[must_use]
+pub fn project_workflows(value: &serde_json::Value) -> ConsoleList<ConsoleWorkflow> {
+    let text = |field: &serde_json::Value| field.as_str().map_or_else(String::new, web_label);
+    let items = value["workflows"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut rows: Vec<ConsoleWorkflow> = items
+        .iter()
+        .take(MAX_CONSOLE_ROWS)
+        .map(|item| ConsoleWorkflow {
+            workflow_id: text(&item["workflow_id"]),
+            workflow_key: text(&item["workflow_key"]),
+            phase: text(&item["phase"]),
+            version: item["version"].as_u64().unwrap_or(0),
+            evidence_class: text(&item["evidence_class"]),
+            updated_at_ms: item["updated_at_ms"].as_u64().unwrap_or(0),
+            failure_code: item["failure_code"].as_str().map(web_label),
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        right
+            .updated_at_ms
+            .cmp(&left.updated_at_ms)
+            .then_with(|| left.workflow_id.cmp(&right.workflow_id))
+    });
+    ConsoleList {
+        truncated: value["more"].as_bool() == Some(true) || items.len() > MAX_CONSOLE_ROWS,
+        rows,
     }
 }
 
@@ -379,6 +467,8 @@ mod tests {
             "routes",
             "dsh",
             "slots",
+            "workflow_readiness",
+            "workflows",
             "decisions",
         ] {
             assert_eq!(encoded[section]["state"], "unavailable", "{section}");
@@ -464,5 +554,51 @@ mod tests {
         let mut kept = vec![decision("a", 1, false)];
         assert!(!merge_decisions(&mut kept, vec![decision("a", 1, true)], 4));
         assert!(kept[0].consumed);
+    }
+
+    #[test]
+    fn workflow_readiness_and_list_omit_raw_slots_and_sort_newest_first() {
+        let readiness = project_workflow_readiness(&serde_json::json!({
+            "configured": true,
+            "compiler_available": false,
+            "start_ready": false,
+            "blockers": ["workflow_compiler_unavailable"],
+            "slots": {"worktree": "/private/SECRET_SLOT_PATH"}
+        }));
+        assert!(readiness.configured);
+        assert!(!readiness.start_ready);
+        assert_eq!(readiness.blockers.rows, ["workflow_compiler_unavailable"]);
+        assert!(
+            !serde_json::to_string(&readiness)
+                .unwrap()
+                .contains("SECRET_SLOT_PATH")
+        );
+
+        let list = project_workflows(&serde_json::json!({
+            "workflows": [
+                {
+                    "workflow_id": "11111111-1111-4111-8111-111111111111",
+                    "workflow_key": "goal_first",
+                    "phase": "accepted",
+                    "version": 1,
+                    "evidence_class": "offline_fixture",
+                    "updated_at_ms": 100,
+                    "failure_code": null
+                },
+                {
+                    "workflow_id": "22222222-2222-4222-8222-222222222222",
+                    "workflow_key": "goal_second",
+                    "phase": "running",
+                    "version": 2,
+                    "evidence_class": "live_native",
+                    "updated_at_ms": 200,
+                    "failure_code": null
+                }
+            ],
+            "more": true
+        }));
+        assert!(list.truncated);
+        assert_eq!(list.rows[0].workflow_key, "goal_second");
+        assert_eq!(list.rows[1].workflow_key, "goal_first");
     }
 }

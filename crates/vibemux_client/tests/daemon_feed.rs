@@ -147,6 +147,16 @@ async fn feed_reads_a_real_daemon_without_writing() {
     assert!(not_configured(&view.routes), "{:?}", view.routes);
     assert!(not_configured(&view.dsh), "{:?}", view.dsh);
     assert!(not_configured(&view.slots), "{:?}", view.slots);
+    assert!(
+        matches!(&view.workflow_readiness, Section::Loaded(r) if !r.configured && !r.start_ready),
+        "{:?}",
+        view.workflow_readiness
+    );
+    assert!(
+        matches!(&view.workflows, Section::Loaded(list) if list.rows.is_empty() && !list.more),
+        "{:?}",
+        view.workflows
+    );
     // Decisions are stored records, so the list answers without a config.
     assert!(
         matches!(&view.decisions, Section::Loaded(rows) if rows.is_empty()),

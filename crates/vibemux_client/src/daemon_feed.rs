@@ -17,7 +17,7 @@ use crate::change_notifier::{ChangeNotifier, NoopNotifier};
 use crate::daemon_model::{
     DaemonView, DecisionRow, MAX_DECISIONS, Section, TaskDetailView, merge_decisions,
     project_decision, project_dsh, project_health, project_plugins, project_routes, project_slots,
-    project_task_detail, project_tasks, unavailable,
+    project_task_detail, project_tasks, project_workflow_readiness, project_workflows, unavailable,
 };
 use crate::daemon_session::DaemonSession;
 use crate::poll_schedule::PollSchedule;
@@ -220,7 +220,11 @@ fn has_active_work(view: &DaemonView) -> bool {
         &view.dsh,
         Section::Loaded(dsh) if dsh.transport_open && dsh.phase != "idle" && dsh.phase != "closed"
     );
-    active_task || active_dsh
+    let active_workflow = matches!(
+        &view.workflows,
+        Section::Loaded(list) if list.rows.iter().any(|wf| wf.phase == "running")
+    );
+    active_task || active_dsh || active_workflow
 }
 
 /// Turns read results into sections and remembers whether any failure means
@@ -268,12 +272,24 @@ async fn poll(paths: &DaemonPaths, state: &mut FeedState) -> DaemonView {
         }
     };
     let opened = state.opened.as_deref();
-    let (plugins_res, routes_res, tasks_res, dsh_res, slots_res, task_detail_res, decisions_res) = tokio::join!(
+    let (
+        plugins_res,
+        routes_res,
+        tasks_res,
+        dsh_res,
+        slots_res,
+        readiness_res,
+        workflows_res,
+        task_detail_res,
+        decisions_res,
+    ) = tokio::join!(
         client.plugin_status(),
         client.harness_dispatch_catalog(),
         client.frontend_tasks(FrontendTasksQuery::default()),
         client.dsh_session_status(),
         client.workflow_slots(),
+        client.workflow_readiness(),
+        client.workflow_list(None, 32),
         async {
             match opened {
                 None => None,
@@ -288,6 +304,9 @@ async fn poll(paths: &DaemonPaths, state: &mut FeedState) -> DaemonView {
     let tasks = reads.section(tasks_res.map(|page| project_tasks(&page)));
     let dsh = reads.section(dsh_res.map(|status| project_dsh(&status)));
     let slots = reads.section(slots_res.map(|value| project_slots(&value)));
+    let workflow_readiness =
+        reads.section(readiness_res.map(|value| project_workflow_readiness(&value)));
+    let workflows = reads.section(workflows_res.map(|value| project_workflows(&value)));
     let task_detail = task_detail_res.map(|result| match result {
         TaskDetailFetch::InvalidId => Section::Unavailable(unavailable("frontend_invalid_task_id")),
         TaskDetailFetch::NotFound => Section::Unavailable(unavailable("frontend_task_not_found")),
@@ -316,6 +335,8 @@ async fn poll(paths: &DaemonPaths, state: &mut FeedState) -> DaemonView {
         task_detail,
         dsh,
         slots,
+        workflow_readiness,
+        workflows,
         decisions,
     }
 }

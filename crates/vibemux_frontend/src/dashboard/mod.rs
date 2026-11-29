@@ -461,7 +461,7 @@ mod tests {
                 observed_at: Some("2026-10-21T10:00:00Z".to_string()),
                 health: Section::Loaded(HealthView {
                     status: "healthy".to_string(),
-                    schema: "9".to_string(),
+                    schema: "15".to_string(),
                     queue: "0/64 (peak 1)".to_string(),
                 }),
                 plugins: Section::Loaded(vec![PluginRow {
@@ -497,6 +497,18 @@ mod tests {
                 slots: Section::Loaded(SlotsView {
                     evidence_class: "fixture".to_string(),
                     rows: vec!["track_a codex executes".to_string()],
+                }),
+                workflow_readiness: Section::Loaded(
+                    vibemux_client::daemon_model::WorkflowReadinessView {
+                        configured: true,
+                        compiler_available: true,
+                        start_ready: true,
+                        blockers: Vec::new(),
+                    },
+                ),
+                workflows: Section::Loaded(vibemux_client::daemon_model::WorkflowList {
+                    rows: Vec::new(),
+                    more: false,
                 }),
                 decisions: Section::Loaded(vec![DecisionRow::new(
                     "0123456789abcdef",

@@ -21,6 +21,7 @@ const DEFINITE_REFUSALS = new Set([
   'workflow_contract_rejected', 'workflow_slot_unavailable', 'workflow_config_invalid',
   'workflow_untrusted_executable', 'workflow_verifier_changed', 'workflow_invalid_phase',
   'workflow_operation_conflict', 'workflow_operation_capacity', 'workflow_operation_invalid',
+  'control_frame_too_large', 'workflow_already_running', 'workflow_state_unprotected',
   'store_workflow_version_mismatch', 'store_workflow_followup_invalid',
   'store_workflow_contract_mismatch', 'store_workflow_idempotency_conflict',
 ]);

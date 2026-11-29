@@ -2298,7 +2298,7 @@ mod tests {
         daemon.observed_at = Some("12:00:01".into());
         daemon.health = Section::Loaded(HealthView {
             status: "healthy".into(),
-            schema: "9".into(),
+            schema: "15".into(),
             queue: "0 of 64".into(),
         });
         daemon.routes = Section::Loaded(vec![RouteRow {
@@ -2317,6 +2317,17 @@ mod tests {
         });
         daemon.dsh = Section::Unavailable(unavailable("dsh_session_unconfigured"));
         daemon.slots = Section::Unavailable(unavailable("workflow_unconfigured"));
+        daemon.workflow_readiness =
+            Section::Loaded(vibemux_client::daemon_model::WorkflowReadinessView {
+                configured: false,
+                compiler_available: false,
+                start_ready: false,
+                blockers: vec!["workflow_unconfigured".into()],
+            });
+        daemon.workflows = Section::Loaded(vibemux_client::daemon_model::WorkflowList {
+            rows: Vec::new(),
+            more: false,
+        });
         daemon.decisions = Section::Loaded(vec![DecisionRow::new(
             "0123456789abcdef",
             "recorded",

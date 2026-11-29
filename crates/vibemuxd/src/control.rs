@@ -72,9 +72,10 @@ use vibemux_types::{
     },
 };
 pub use workflow_ops::{
-    WORKFLOW_SLOW_DEADLINE, WorkflowEvaluateArgument, WorkflowExportQuery, WorkflowLookup,
-    WorkflowPrepareArgument, WorkflowPromptQuery, WorkflowSessionLookup, WorkflowShareArgument,
-    WorkflowStartArgument,
+    WORKFLOW_QUALIFICATION_DEADLINE, WORKFLOW_SLOW_DEADLINE, WorkflowEvaluateArgument,
+    WorkflowExportQuery, WorkflowIndexQuery, WorkflowLookup, WorkflowOperationLookup,
+    WorkflowPrepareArgument, WorkflowPromptQuery, WorkflowReportsQuery, WorkflowSessionLookup,
+    WorkflowShareArgument, WorkflowStartArgument,
 };
 
 pub const CONTROL_PROTOCOL_VERSION: u32 = CONTROL_PROTOCOL_V18;

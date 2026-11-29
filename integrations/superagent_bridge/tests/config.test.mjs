@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, writeFile, symlink, unlink, rmdir } from 'node:fs/promises';
+import { mkdtemp, realpath, writeFile, symlink, unlink, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { validateConfig, loadConfig, CONFIG_BYTES } from '../src/config.mjs';
@@ -22,7 +22,7 @@ test('validated configuration defaults to read-only and fixed paths', async (t) 
   const { input, env, directory } = await configuration(t);
   const config = await validateConfig(input, env);
   assert.equal(config.enableWrites, false);
-  assert.equal(config.projects[0].root, directory);
+  assert.equal(config.projects[0].root, await realpath(directory));
   assert.equal(config.projects[0].allowImport, false);
   assert.equal(config.projects[0].allowReportContent, false);
   assert.equal(config.commandTimeoutMs, 125000);

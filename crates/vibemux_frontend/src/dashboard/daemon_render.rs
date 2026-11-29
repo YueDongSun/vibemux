@@ -265,6 +265,44 @@ fn session_lines(daemon: &DaemonView) -> Vec<String> {
         }
         section => lines.extend(missing_line("DSH session", section)),
     }
+    match &daemon.workflow_readiness {
+        Section::Loaded(readiness) => {
+            let blockers = if readiness.blockers.is_empty() {
+                "none".to_string()
+            } else {
+                readiness.blockers.join(", ")
+            };
+            lines.push(format!(
+                "Workflow readiness: configured={} | compiler={} | start_ready={} | blockers={}",
+                readiness.configured, readiness.compiler_available, readiness.start_ready, blockers
+            ));
+        }
+        section => lines.extend(missing_line("Workflow readiness", section)),
+    }
+    match &daemon.workflows {
+        Section::Loaded(list) => {
+            lines.push(format!(
+                "Workflows ({}{}):",
+                list.rows.len(),
+                if list.more { "+" } else { "" }
+            ));
+            if list.rows.is_empty() {
+                lines.push("  none".to_string());
+            }
+            for wf in &list.rows {
+                let failure = wf
+                    .failure_code
+                    .as_deref()
+                    .map(|code| format!(" ({code})"))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "  {} {} {} v{} {}{}",
+                    wf.short_id, wf.workflow_key, wf.phase, wf.version, wf.evidence_class, failure
+                ));
+            }
+        }
+        section => lines.extend(missing_line("Workflows", section)),
+    }
     match &daemon.slots {
         Section::Loaded(slots) => {
             lines.push(format!(

@@ -151,6 +151,64 @@ pub(super) fn sessions(ui: &mut Ui, c: &C, view: &ConsoleView<'_>, actions: &mut
         );
     });
     ui.add_space(20.0);
+    section_page::sub_heading(ui, c, "Workflow readiness");
+    section(ui, c, &daemon.workflow_readiness, |ui, readiness| {
+        let yes_no = |flag: bool| if flag { "yes" } else { "no" }.to_string();
+        let blockers = if readiness.blockers.is_empty() {
+            "none".to_string()
+        } else {
+            readiness.blockers.join(", ")
+        };
+        section_page::value_card(
+            ui,
+            c,
+            &[
+                ("Configured", yes_no(readiness.configured)),
+                ("Compiler", yes_no(readiness.compiler_available)),
+                ("Start ready", yes_no(readiness.start_ready)),
+                ("Blockers", blockers),
+            ],
+        );
+    });
+    ui.add_space(20.0);
+    section_page::sub_heading(ui, c, "Workflows");
+    section(ui, c, &daemon.workflows, |ui, list| {
+        if list.rows.is_empty() {
+            notice(ui, c, "No durable workflows are recorded yet.");
+            return;
+        }
+        section_page::card(ui, c, |ui| {
+            for (index, workflow) in list.rows.iter().enumerate() {
+                if index > 0 {
+                    section_page::separator(ui, c);
+                }
+                let title = format!("{} · {}", workflow.workflow_key, workflow.short_id);
+                let mut detail = format!(
+                    "{} · v{} · {}",
+                    workflow.phase, workflow.version, workflow.evidence_class
+                );
+                if let Some(code) = workflow.failure_code.as_deref() {
+                    detail.push_str(" · ");
+                    detail.push_str(code);
+                }
+                section_page::row(ui, c, &title, &detail, |ui| {
+                    design::status(ui, c, &workflow.phase);
+                });
+            }
+        });
+        if list.more {
+            ui.add_space(8.0);
+            section_page::footnote(
+                ui,
+                c,
+                &format!(
+                    "Showing {} workflows; more remain in the daemon.",
+                    list.rows.len()
+                ),
+            );
+        }
+    });
+    ui.add_space(20.0);
     section_page::sub_heading(ui, c, "Workflow slots");
     section(ui, c, &daemon.slots, |ui, slots| {
         let mut rows = vec![("Evidence class", slots.evidence_class.clone())];

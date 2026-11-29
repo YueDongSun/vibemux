@@ -17,7 +17,7 @@ use crate::{
     console_model::{
         ConsoleConnection, ConsoleDecision, ConsoleList, ConsoleSection, ConsoleSnapshot,
         MAX_CONSOLE_DECISIONS, merge_decisions, project_decision, project_health, project_plugins,
-        project_routes, project_slots, unavailable,
+        project_routes, project_slots, project_workflow_readiness, project_workflows, unavailable,
     },
     control_bridge::{
         DEFAULT_POLL_INTERVAL, backoff_delay, descriptor_fingerprint, now_rfc3339,
@@ -137,17 +137,30 @@ impl ConsolePoller {
                 return ConsoleSnapshot::not_running(error.code(), Some(now_rfc3339()));
             }
         };
-        let (plugins_res, routes_res, dsh_res, slots_res, decisions_res) = tokio::join!(
+        let (
+            plugins_res,
+            routes_res,
+            dsh_res,
+            slots_res,
+            readiness_res,
+            workflows_res,
+            decisions_res,
+        ) = tokio::join!(
             client.plugin_status(),
             client.harness_dispatch_catalog(),
             client.dsh_session_status(),
             client.workflow_slots(),
+            client.workflow_readiness(),
+            client.workflow_list(None, 32),
             read_decisions(&client, &self.decisions),
         );
         let plugins = section(plugins_res.map(|rows| project_plugins(&rows)));
         let routes = section(routes_res.map(|rows| project_routes(&rows)));
         let dsh = section(dsh_res.map(project_dsh_status));
         let slots = section(slots_res.map(|value| project_slots(&value)));
+        let workflow_readiness =
+            section(readiness_res.map(|value| project_workflow_readiness(&value)));
+        let workflows = section(workflows_res.map(|value| project_workflows(&value)));
         let decisions = match decisions_res {
             Ok((read, more_pending)) => {
                 self.decisions_cut |=
@@ -184,6 +197,8 @@ impl ConsolePoller {
             routes,
             dsh,
             slots,
+            workflow_readiness,
+            workflows,
             decisions,
         }
     }

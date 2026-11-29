@@ -1215,6 +1215,74 @@
                 "$ref": "#/components/schemas/SectionUnavailable"
               }
             ]
+          },
+          "workflow_readiness": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SectionWaiting"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "const": "loaded"
+                  },
+                  "data": {
+                    "$ref": "#/components/schemas/ConsoleWorkflowReadiness"
+                  }
+                },
+                "required": [
+                  "state",
+                  "data"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "$ref": "#/components/schemas/SectionUnavailable"
+              }
+            ]
+          },
+          "workflows": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SectionWaiting"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "const": "loaded"
+                  },
+                  "data": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/ConsoleWorkflow"
+                        }
+                      },
+                      "truncated": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "truncated"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "state",
+                  "data"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "$ref": "#/components/schemas/SectionUnavailable"
+              }
+            ]
           }
         },
         "required": [
@@ -1225,6 +1293,8 @@
           "routes",
           "dsh",
           "slots",
+          "workflow_readiness",
+          "workflows",
           "decisions"
         ],
         "additionalProperties": false
@@ -1307,6 +1377,87 @@
           "events",
           "artifacts",
           "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "ConsoleWorkflowReadiness": {
+        "type": "object",
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "compiler_available": {
+            "type": "boolean"
+          },
+          "start_ready": {
+            "type": "boolean"
+          },
+          "blockers": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "rows",
+              "truncated"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "configured",
+          "compiler_available",
+          "start_ready",
+          "blockers"
+        ],
+        "additionalProperties": false
+      },
+      "ConsoleWorkflow": {
+        "type": "object",
+        "properties": {
+          "workflow_id": {
+            "type": "string"
+          },
+          "workflow_key": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "evidence_class": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failure_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "workflow_id",
+          "workflow_key",
+          "phase",
+          "version",
+          "evidence_class",
+          "updated_at_ms",
+          "failure_code"
         ],
         "additionalProperties": false
       }

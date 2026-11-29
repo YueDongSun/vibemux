@@ -108,6 +108,23 @@ export type console_slots = {
   routes: console_list<{ slot_id: string; route_label: string; executes: boolean }>;
 };
 
+export type console_workflow_readiness = {
+  configured: boolean;
+  compiler_available: boolean;
+  start_ready: boolean;
+  blockers: console_list<string>;
+};
+
+export type console_workflow = {
+  workflow_id: string;
+  workflow_key: string;
+  phase: string;
+  version: number;
+  evidence_class: string;
+  updated_at_ms: number;
+  failure_code: string | null;
+};
+
 export type console_decision = {
   decision_id: string;
   status: string;
@@ -131,6 +148,8 @@ export type console_response = {
   routes: console_section<console_list<console_route>>;
   dsh: console_section<dsh_status>;
   slots: console_section<console_slots>;
+  workflow_readiness?: console_section<console_workflow_readiness>;
+  workflows?: console_section<console_list<console_workflow>>;
   decisions: console_section<console_list<console_decision>>;
   /** Set by the client when the service worker answered from its cache. */
   stale?: boolean;

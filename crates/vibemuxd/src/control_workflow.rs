@@ -1,4 +1,4 @@
-//! Control v6 dual-track workflow operations (ADR 031 §8).
+//! Control v6/v11/v18 dual-track workflow and durable goal operations (ADRs 031, 057, 074).
 //!
 //! Every argument is a strict JSON document; a malformed one is
 //! `control_invalid_request`, and a service refusal passes its
