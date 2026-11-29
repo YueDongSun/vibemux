@@ -416,8 +416,7 @@ fn segmented<T: Copy + Eq>(
 /// A clickable preview of `theme`: a miniature window in its own colors,
 /// with its readable name below.
 fn theme_card(ui: &mut Ui, c: &C, theme: ThemeId, selected: bool) -> egui::Response {
-    let palette = crate::theme::palette_for(theme);
-    let colors = super::pal(&palette);
+    let colors = super::cached_colors(theme);
     let (rect, response) = ui.allocate_exact_size(THEME_CARD_SIZE, Sense::click());
     let painter = ui.painter();
     let ring = if selected {
@@ -468,6 +467,14 @@ fn theme_card(ui: &mut Ui, c: &C, theme: ThemeId, selected: bool) -> egui::Respo
         if selected { c.txt } else { c.muted },
     );
     painter.rect_stroke(rect, design::CARD_RADIUS, ring, egui::StrokeKind::Inside);
+    if selected {
+        let check_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 16.0, rect.bottom() - 17.0),
+            vec2(14.0, 14.0),
+        );
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(check_rect));
+        design::icon(&mut child, design::Icon::Check, c.accent, 14.0);
+    }
     design::paint_focus_ring(ui, &response, design::CARD_RADIUS, c);
     response.widget_info(|| {
         egui::WidgetInfo::selected(

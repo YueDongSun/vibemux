@@ -94,24 +94,66 @@ impl SqliteStore {
         if tasks.is_empty() {
             return Ok(());
         }
-        let mut revisions: BTreeMap<TaskId, u64> = tasks
-            .iter()
-            .map(|task| (task.task_id, task.latest_sequence))
-            .collect();
-        for (owner, sequence) in self.grouped_max_by_task(project_id, true)? {
-            if let Some(current) = revisions.get_mut(&owner) {
-                *current = (*current).max(sequence);
+        let max_event_sequence = self.max_event_sequence()?;
+        let total_changes = self.connection.total_changes();
+        let data_version = self.data_version()?;
+        {
+            let cached = self.detail_revisions_cache.borrow();
+            if let Some(entry) = cached.as_ref()
+                && entry.project_id == project_id
+                && entry.max_event_sequence == max_event_sequence
+                && entry.total_changes == total_changes
+                && entry.data_version == data_version
+            {
+                for task in tasks {
+                    let cached_rev = entry.revisions.get(&task.task_id).copied().unwrap_or(0);
+                    task.detail_revision = task.latest_sequence.max(cached_rev);
+                }
+                return Ok(());
             }
+        }
+        let mut revisions: BTreeMap<TaskId, u64> = BTreeMap::new();
+        for (owner, sequence) in self.grouped_max_by_task(project_id, true)? {
+            revisions
+                .entry(owner)
+                .and_modify(|current| *current = (*current).max(sequence))
+                .or_insert(sequence);
         }
         for (owner, sequence) in self.grouped_max_by_task(project_id, false)? {
-            if let Some(current) = revisions.get_mut(&owner) {
-                *current = (*current).max(sequence);
-            }
+            revisions
+                .entry(owner)
+                .and_modify(|current| *current = (*current).max(sequence))
+                .or_insert(sequence);
         }
         for task in tasks {
-            task.detail_revision = revisions.get(&task.task_id).copied().unwrap_or(0);
+            let computed = revisions.get(&task.task_id).copied().unwrap_or(0);
+            task.detail_revision = task.latest_sequence.max(computed);
         }
+        *self.detail_revisions_cache.borrow_mut() = Some(crate::DetailRevisionsCache {
+            project_id,
+            max_event_sequence,
+            total_changes,
+            data_version,
+            revisions,
+        });
         Ok(())
+    }
+
+    fn max_event_sequence(&self) -> Result<u64, StoreError> {
+        let max_seq: Option<i64> =
+            self.connection
+                .query_row("SELECT MAX(sequence) FROM events", [], |row| row.get(0))?;
+        match max_seq {
+            Some(seq) => u64::try_from(seq).map_err(|_| StoreError::FrontendProjectionMismatch),
+            None => Ok(0),
+        }
+    }
+
+    fn data_version(&self) -> Result<i64, StoreError> {
+        let version: i64 = self
+            .connection
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
+        Ok(version)
     }
 
     /// One task's revision, for the single-task detail read.
@@ -190,11 +232,12 @@ impl SqliteStore {
         let Some(project_id) = self.project_id()? else {
             return Ok(None);
         };
-        let task_row: Option<(String, i64)> = self
-            .connection
-            .query_row(
-                "SELECT state_json, updated_sequence FROM projections \
+        let mut task_statement = self.connection.prepare(
+            "SELECT state_json, updated_sequence FROM projections \
              WHERE entity_kind='task' AND entity_id=?1 AND project_id=?2",
+        )?;
+        let task_row: Option<(String, i64)> = task_statement
+            .query_row(
                 params![task_id.to_string(), project_id.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -480,6 +523,60 @@ mod tests {
         let output = bounded_utf8(&input, MAX_FRONTEND_PATH_BYTES);
         assert!(output.len() <= MAX_FRONTEND_PATH_BYTES);
         assert!(input.starts_with(&output));
+    }
+
+    #[test]
+    fn detail_revision_cache_hits_when_idle_and_invalidates_on_write() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("cache.sqlite3");
+        let mut store = SqliteStore::open(&path).expect("store");
+        let project_id = store.project_id().expect("project").expect("seed project");
+        let task = commit_task(&mut store, project_id, "cached task".to_string());
+
+        let first = store
+            .frontend_tasks(&FrontendTasksQuery::default())
+            .expect("first page");
+        assert_eq!(first.tasks.len(), 1);
+        let initial_rev = first.tasks[0].detail_revision;
+        assert!(store.detail_revisions_cache.borrow().is_some());
+
+        // Second idle read reuses the cached revisions and returns the exact same value.
+        let second = store
+            .frontend_tasks(&FrontendTasksQuery::default())
+            .expect("second page");
+        assert_eq!(second.tasks[0].detail_revision, initial_rev);
+
+        // A new run for the task invalidates the cache immediately.
+        let run = Run::new(RunSpec {
+            project_id,
+            task_id: task.task_id(),
+            harness: "codex".to_string(),
+            role: "worker".to_string(),
+            protocol: "a2a".to_string(),
+            base_commit: "a".repeat(40),
+        })
+        .expect("run");
+        let draft = EventDraft {
+            event_id: EventId::new(),
+            event_type: EventType::new("run_created").expect("type"),
+            project_id,
+            task_id: Some(task.task_id()),
+            run_id: Some(run.run_id()),
+            causation_id: None,
+            actor: ActorName::new("test").expect("actor"),
+            timestamp: time::OffsetDateTime::now_utc(),
+            idempotency_key: Some(format!("cache-run-{}", run.run_id())),
+            payload: EventPayload::new(serde_json::json!({})).expect("payload"),
+        };
+        store.commit_run(&run, draft).expect("commit run");
+
+        let third = store
+            .frontend_tasks(&FrontendTasksQuery::default())
+            .expect("third page");
+        assert!(
+            third.tasks[0].detail_revision > initial_rev,
+            "cache must invalidate on new run commit"
+        );
     }
 
     #[test]

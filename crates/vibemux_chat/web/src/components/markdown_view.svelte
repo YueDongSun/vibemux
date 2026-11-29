@@ -1,3 +1,24 @@
+<script module>
+  // Bounded syntax-highlight cache shared across streaming re-renders so
+  // completed code blocks are not re-highlighted on every subsequent delta.
+  const MAX_HIGHLIGHT_CACHE = 128;
+  const highlight_cache = new Map();
+  function cached_highlight(hljs, language, text, escape_fn) {
+    const key = `${language}\0${text}`;
+    const existing = highlight_cache.get(key);
+    if (existing !== undefined) return existing;
+    const value = hljs.getLanguage(language)
+      ? hljs.highlight(text, { language, ignoreIllegals: true }).value
+      : escape_fn(text);
+    if (highlight_cache.size >= MAX_HIGHLIGHT_CACHE) {
+      const oldest = highlight_cache.keys().next().value;
+      if (oldest !== undefined) highlight_cache.delete(oldest);
+    }
+    highlight_cache.set(key, value);
+    return value;
+  }
+</script>
+
 <script>
   import { Marked } from "marked";
   import DOMPurify from "dompurify";
@@ -32,9 +53,7 @@
             content: text,
           });
           const lines = text.split("\n").length;
-          const highlighted = hljs.getLanguage(language)
-            ? hljs.highlight(text, { language, ignoreIllegals: true }).value
-            : escape_html(text);
+          const highlighted = cached_highlight(hljs, language, text, escape_html);
           return `<div class="code-block"><div class="code-toolbar"><span>${escape_html(language)}</span><div>${lines > 12 ? `<button type="button" class="text-btn" data-code="${index}" data-action="artifact">Open artifact ↗</button>` : ""}<button type="button" class="text-btn" aria-label="Copy code" data-code="${index}" data-action="copy">Copy</button></div></div><pre class="${lines > 12 ? "code-collapsed" : ""}"><code class="hljs language-${escape_html(language)}">${highlighted}</code></pre>${lines > 12 ? `<button type="button" class="code-expand" data-code="${index}" data-action="expand">Expand all ${lines} lines</button>` : ""}</div>`;
         },
       },

@@ -30,7 +30,7 @@ pub fn current_local_hour() -> Option<u8> {
 
 pub fn render_heading(ui: &mut Ui, c: &C, greeting: &str, subtitle: Option<&str>) {
     ui.vertical_centered(|ui| {
-        design::spark(ui, c.accent, 34.0, 0.0);
+        design::brand_mark(ui, c, 40.0);
         ui.add_space(10.0);
         ui.label(
             RichText::new(greeting)

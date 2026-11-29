@@ -3,8 +3,8 @@
 //! of focus/link actions occur here.
 
 use crate::{
-    change_notifier::ChangeNotifier, daemon_session::DaemonSession, supervisor_mapping,
-    supervisor_model::*,
+    change_notifier::ChangeNotifier, daemon_session::DaemonSession, poll_schedule::PollSchedule,
+    supervisor_mapping, supervisor_model::*,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,7 +24,9 @@ use vibemuxd::{
     terminal_observer::{TerminalLinkRequest, TerminalQuery},
 };
 
+const ACTIVE_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_BACKOFF_INTERVAL: Duration = Duration::from_secs(30);
 /// Harness/plugin metadata changes far less often than task state, so it is
 /// re-read on this cadence instead of on every poll.
 const METADATA_INTERVAL_TICKS: u32 = 12;
@@ -124,11 +126,10 @@ async fn read_loop(
     mut stopped: watch::Receiver<bool>,
     notifier: Arc<dyn ChangeNotifier>,
 ) {
-    let mut tick = tokio::time::interval(POLL_INTERVAL);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut schedule = PollSchedule::new(ACTIVE_POLL_INTERVAL, POLL_INTERVAL, MAX_BACKOFF_INTERVAL);
     let mut observed = BTreeSet::new();
     // The verified client is reused across polls. Re-verifying the runtime ACLs
-    // and re-reading the descriptor on every 5s tick was pure overhead: the
+    // and re-reading the descriptor on every tick was pure overhead: the
     // descriptor only changes when the daemon restarts, which the generation
     // check below already detects.
     let mut session = DaemonSession::default();
@@ -136,12 +137,27 @@ async fn read_loop(
     // Held across iterations so a poll that changes nothing republishes the same
     // allocation instead of rebuilding the task tree.
     let mut published = Arc::new(snapshot);
+    let mut first_poll = true;
+    let mut last_disconnected_code: Option<String> = None;
     loop {
-        let action = tokio::select! {
-            biased;
-            _ = stopped.changed() => break,
-            request = requests.recv() => match request {Some(action) => action,None => break},
-            _ = tick.tick() => SupervisorAction::Refresh,
+        let (action, explicit_request) = if first_poll {
+            first_poll = false;
+            (SupervisorAction::Refresh, true)
+        } else {
+            let delay = schedule.next_delay();
+            tokio::select! {
+                biased;
+                _ = stopped.changed() => break,
+                request = requests.recv() => match request {
+                    Some(first) => {
+                        let coalesced = coalesce_action(first, &mut requests);
+                        schedule.reset();
+                        (coalesced, true)
+                    }
+                    None => break,
+                },
+                _ = tokio::time::sleep(delay) => (SupervisorAction::Refresh, false),
+            }
         };
         let refresh_metadata = ticks_since_metadata >= METADATA_INTERVAL_TICKS;
         // Copy-on-write: `make_mut` clones only while a reader still holds the
@@ -154,32 +170,74 @@ async fn read_loop(
                 result = apply_action(&root, next, action, &mut observed, &mut session, refresh_metadata) => result,
             }
         };
-        let next = Arc::make_mut(&mut published);
-        match result {
-            Ok(()) => ticks_since_metadata = ticks_since_metadata.saturating_add(1),
-            Err(code) => {
-                // A failed call may have left a stale connection cached.
-                session.invalidate();
-                ticks_since_metadata = METADATA_INTERVAL_TICKS;
-                if code.starts_with("frontend_") || code.starts_with("terminal_") {
-                    next.connection.detail = Some(format!(
-                        "Action unavailable ({code}). Task observations are unchanged."
-                    ));
-                } else {
-                    next.connection = connection_failure(&code);
-                    clear_terminal_associations(
-                        next,
-                        "Disconnected — revalidate the native terminal",
-                    );
+        let mut suppress_notify = false;
+        {
+            let next = Arc::make_mut(&mut published);
+            match result {
+                Ok(()) => {
+                    last_disconnected_code = None;
+                    ticks_since_metadata = if refresh_metadata {
+                        0
+                    } else {
+                        ticks_since_metadata.saturating_add(1)
+                    };
+                    let active_work = next
+                        .tasks
+                        .iter()
+                        .any(|task| matches!(task.state.as_str(), "in_progress" | "running"));
+                    schedule.record_connected(active_work);
+                }
+                Err(code) => {
+                    // A failed call may have left a stale connection cached.
+                    session.invalidate();
+                    ticks_since_metadata = METADATA_INTERVAL_TICKS;
+                    if code.starts_with("frontend_") || code.starts_with("terminal_") {
+                        next.connection.detail = Some(format!(
+                            "Action unavailable ({code}). Task observations are unchanged."
+                        ));
+                    } else {
+                        schedule.record_failure();
+                        let unchanged_offline = !explicit_request
+                            && last_disconnected_code.as_deref() == Some(code.as_str());
+                        last_disconnected_code = Some(code.clone());
+                        if unchanged_offline {
+                            suppress_notify = true;
+                        } else {
+                            next.connection = connection_failure(&code);
+                            clear_terminal_associations(
+                                next,
+                                "Disconnected — revalidate the native terminal",
+                            );
+                        }
+                    }
                 }
             }
         }
-        Arc::make_mut(&mut published).observed_at = time::OffsetDateTime::now_utc()
-            .format(&time::format_description::well_known::Rfc3339)
-            .ok();
-        updates.send_replace(Arc::clone(&published));
-        notifier.notify();
+        if !suppress_notify {
+            Arc::make_mut(&mut published).observed_at = time::OffsetDateTime::now_utc()
+                .format(&time::format_description::well_known::Rfc3339)
+                .ok();
+            updates.send_replace(Arc::clone(&published));
+            notifier.notify();
+        }
     }
+}
+
+/// Collapse consecutive queued `Refresh` actions while preserving any
+/// non-refresh action so burst clicks never trigger back-to-back full polls.
+fn coalesce_action(
+    first: SupervisorAction,
+    requests: &mut mpsc::Receiver<SupervisorAction>,
+) -> SupervisorAction {
+    if !matches!(first, SupervisorAction::Refresh) {
+        return first;
+    }
+    while let Ok(next) = requests.try_recv() {
+        if !matches!(next, SupervisorAction::Refresh) {
+            return next;
+        }
+    }
+    SupervisorAction::Refresh
 }
 
 /// Resolve the project's daemon paths and return a usable client plus whether
@@ -262,14 +320,14 @@ async fn apply_action(
                 })
             });
             if refresh_metadata || snapshot.coordinator.is_none() {
-                let harnesses = client.harness_snapshot().await.map_err(code)?;
+                let (harnesses, plugins) =
+                    tokio::join!(client.harness_snapshot(), client.plugin_status());
+                let harnesses = harnesses.map_err(code)?;
                 snapshot.coordinator = harnesses
                     .into_iter()
                     .find(|row| row.default)
                     .map(|row| row.name);
-                let plugin = client
-                    .plugin_status()
-                    .await
+                let plugin = plugins
                     .map_err(code)?
                     .into_iter()
                     .find(|plugin| plugin.plugin_id == TERMINAL_PLUGIN_ID);

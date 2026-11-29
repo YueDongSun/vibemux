@@ -7760,3 +7760,17 @@ retained in the task's local validation artifact.
   not mount a real DOM, so unmount itself is not covered by an automated
   case. Live enrollment endpoints, real browser DOM races, and the Rust
   workspace were not run for this patch.
+
+### 2026-11-18 — macOS desktop bundle icon
+
+The egui frontend now asks macOS to use the application bundle icon for its
+running Dock tile. The registered application and the running GUI share the
+existing multi-resolution ICNS resource.
+
+On macOS 26.6.2 (25G83), arm64, the GUI from the locally installed source
+revision `168e483` was rebuilt with this change. The locked release build
+succeeded and 106 GUI library tests passed. After re-registering the bundle,
+the central console opened and AppKit returned matching 128-pixel images for
+the running process and the registered application. The same AppKit comparison
+also matched before the change. Direct visual inspection of the Dock tile
+remains unverified.

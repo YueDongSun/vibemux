@@ -60,7 +60,7 @@ pub const fn width_for(collapsed: bool) -> f32 {
 pub fn render(ui: &mut Ui, c: &C, view: &SidebarView<'_>) -> SidebarActions {
     let mut actions = SidebarActions::default();
     if view.collapsed {
-        render_rail(ui, c, &mut actions);
+        render_rail(ui, c, view, &mut actions);
     } else {
         render_expanded(ui, c, view, &mut actions);
     }
@@ -80,8 +80,8 @@ fn render_expanded(ui: &mut Ui, c: &C, view: &SidebarView<'_>, actions: &mut Sid
                     workspace_button(ui, c, view.snapshot, actions);
                 });
             ui.horizontal(|ui| {
-                design::spark(ui, c.accent, 22.0, 0.0);
-                ui.add_space(4.0);
+                design::brand_mark(ui, c, 24.0);
+                ui.add_space(6.0);
                 ui.label(
                     RichText::new("VibeMux")
                         .font(typography::display_font(ui.ctx(), 19.0))
@@ -141,22 +141,50 @@ fn render_expanded(ui: &mut Ui, c: &C, view: &SidebarView<'_>, actions: &mut Sid
         });
 }
 
-fn render_rail(ui: &mut Ui, c: &C, actions: &mut SidebarActions) {
+fn render_rail(ui: &mut Ui, c: &C, view: &SidebarView<'_>, actions: &mut SidebarActions) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(0, 14))
         .show(ui, |ui| {
             ui.set_min_width(SIDEBAR_RAIL_WIDTH);
             ui.vertical_centered(|ui| {
+                design::brand_mark(ui, c, 26.0);
+                ui.add_space(10.0);
+                let chat_active = !view.settings_open
+                    && view.page == MainPage::CoordinatorChat
+                    && !view.welcome_active;
+                let console_active = !view.settings_open && view.page == MainPage::Console;
                 let buttons = [
-                    (Icon::SidebarToggle, "Expand sidebar", TOGGLE_BUTTON_ID),
-                    (Icon::Plus, "New task", NEW_TASK_BUTTON_ID),
-                    (Icon::Chat, "Conversation", "sidebar_rail_conversation"),
-                    (Icon::Grid, "Console", "sidebar_rail_console"),
-                    (Icon::Folder, "Open folder…", "sidebar_rail_folder"),
-                    (Icon::Settings, "Settings", "sidebar_rail_settings"),
+                    (
+                        Icon::SidebarToggle,
+                        "Expand sidebar",
+                        TOGGLE_BUTTON_ID,
+                        false,
+                    ),
+                    (Icon::Plus, "New task", NEW_TASK_BUTTON_ID, false),
+                    (
+                        Icon::Chat,
+                        "Conversation",
+                        "sidebar_rail_conversation",
+                        chat_active,
+                    ),
+                    (
+                        Icon::Grid,
+                        "Console",
+                        "sidebar_rail_console",
+                        console_active,
+                    ),
+                    (Icon::Folder, "Open folder…", "sidebar_rail_folder", false),
+                    (
+                        Icon::Settings,
+                        "Settings",
+                        "sidebar_rail_settings",
+                        view.settings_open,
+                    ),
                 ];
-                for (kind, tooltip, id) in buttons {
-                    if design::icon_button(ui, c, kind, tooltip, egui::Id::new(id)).clicked() {
+                for (kind, tooltip, id, active) in buttons {
+                    if design::icon_button_active(ui, c, kind, tooltip, egui::Id::new(id), active)
+                        .clicked()
+                    {
                         match kind {
                             Icon::SidebarToggle => actions.toggle_collapsed = true,
                             Icon::Plus => actions.new_task = true,
@@ -305,7 +333,7 @@ fn recent_row(ui: &mut Ui, c: &C, title: &str, state: &str, selected: bool) -> e
     }
     if matches!(
         state,
-        "in_progress" | "running" | "blocked" | "input_required"
+        "in_progress" | "running" | "blocked" | "input_required" | "done" | "succeeded" | "failed"
     ) {
         ui.painter().circle_filled(
             egui::pos2(rect.left() + 9.0, rect.center().y),
@@ -365,6 +393,14 @@ fn workspace_button(
         egui::FontId::proportional(13.0),
         c.accent_text,
     );
+    let conn_dot = match snapshot.connection.status {
+        crate::supervisor_model::ConnectionStatus::Connected => c.ok,
+        crate::supervisor_model::ConnectionStatus::Connecting => c.warn,
+        _ => c.muted,
+    };
+    let dot_pos = badge + vec2(9.5, 9.5);
+    ui.painter().circle_filled(dot_pos, 4.2, c.surf);
+    ui.painter().circle_filled(dot_pos, 2.8, conn_dot);
     let text_left = rect.left() + 40.0;
     ui.painter().text(
         egui::pos2(text_left, rect.center().y - 7.0),

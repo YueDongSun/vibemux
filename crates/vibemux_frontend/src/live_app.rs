@@ -99,10 +99,13 @@ impl LiveApp {
         match outcome {
             DaemonControlResult::Done { .. } => {
                 self.app.set_daemon_job(DaemonJob::Idle);
-                // Ask for a fresh observation instead of waiting for the next poll.
+                // Coordinate an immediate refresh across every active reader
+                // (supervisor feed, open Console feed, and Ask route catalog).
                 if let Some(client) = self.client.as_ref() {
                     let _ = client.submit(SupervisorAction::Refresh);
                 }
+                self.console.request_refresh();
+                self.app.ask_state().request_recheck();
             }
             DaemonControlResult::Failed { message, .. } => {
                 self.app.set_daemon_job(DaemonJob::Failed(message));
@@ -166,6 +169,9 @@ impl eframe::App for LiveApp {
             self.app.set_view_model(view_model);
         }
         for action in self.app.take_supervisor_actions() {
+            if matches!(action, SupervisorAction::Refresh) && console_open {
+                self.console.request_refresh();
+            }
             let result = self
                 .client
                 .as_ref()

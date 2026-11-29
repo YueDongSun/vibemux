@@ -1,7 +1,11 @@
-<svg class="brand-mark" viewBox="0 0 40 40" fill="none" aria-hidden="true"
-  ><g stroke="currentColor" stroke-width="2.7" stroke-linecap="round"
-    ><path
-      d="M20 4v32M4 20h32M8.7 8.7l22.6 22.6M8.7 31.3L31.3 8.7M13.9 5.2l12.2 29.6M5.2 13.9l29.6 12.2M5.2 26.1l29.6-12.2M13.9 34.8L26.1 5.2"
-    /></g
-  ></svg
->
+<svg class="brand-mark" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+  <path
+    d="M6.5 9.5H12.5L20 25L27.5 9.5H33.5L22.2 31.8H17.8L6.5 9.5Z"
+    fill="currentColor"
+  />
+  <path
+    d="M14.8 9.5H18.5L20 13.1L21.5 9.5H25.2L21.4 17.8H18.6L14.8 9.5Z"
+    fill="currentColor"
+    opacity="0.45"
+  />
+</svg>

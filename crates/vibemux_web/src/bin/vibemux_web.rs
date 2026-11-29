@@ -75,9 +75,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.local_page_without_token
     );
     let (stop_tx, stop_rx) = watch::channel(false);
-    let bridge_task = tokio::spawn(poller.run(snapshot_state.clone(), stop_rx.clone()));
+    let (snapshot_rev_tx, snapshot_rev_rx) = watch::channel(0_u64);
+    let bridge_task = tokio::spawn(poller.run_with_notifier(
+        snapshot_state.clone(),
+        snapshot_rev_tx,
+        stop_rx.clone(),
+    ));
     let console_task = tokio::spawn(console_poller.run(console_state, stop_rx.clone()));
-    let push_task = tokio::spawn(push.run(snapshot_state, stop_rx.clone()));
+    let push_task =
+        tokio::spawn(push.run_with_signal(snapshot_state, snapshot_rev_rx, stop_rx.clone()));
     let mut http_stop = stop_rx;
     let mut http_task = tokio::spawn(async move {
         axum::serve(listener, router)

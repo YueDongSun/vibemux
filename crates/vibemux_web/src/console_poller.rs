@@ -20,8 +20,8 @@ use crate::{
         project_routes, project_slots, unavailable,
     },
     control_bridge::{
-        DEFAULT_POLL_INTERVAL, descriptor_fingerprint, load_validated_client, now_rfc3339,
-        project_dsh_status,
+        DEFAULT_POLL_INTERVAL, backoff_delay, descriptor_fingerprint, now_rfc3339,
+        project_dsh_status, resolve_validated_client,
     },
 };
 
@@ -37,6 +37,7 @@ const REFRESH_DEADLINE: Duration = Duration::from_secs(30);
 pub struct ConsolePoller {
     paths: DaemonPaths,
     poll_interval: Duration,
+    cached_session: Option<(ControlClient, String)>,
     /// Descriptor fingerprint of the daemon the kept decisions came from.
     generation: Option<String>,
     /// Newest first, at most `MAX_CONSOLE_DECISIONS`.
@@ -55,6 +56,7 @@ impl ConsolePoller {
             } else {
                 poll_interval
             },
+            cached_session: None,
             generation: None,
             decisions: Vec::new(),
             decisions_cut: false,
@@ -66,50 +68,62 @@ impl ConsolePoller {
     pub async fn refresh(&mut self) -> ConsoleSnapshot {
         match tokio::time::timeout(REFRESH_DEADLINE, self.refresh_inner()).await {
             Ok(snapshot) => snapshot,
-            Err(_) => ConsoleSnapshot::not_running("bridge_deadline_exceeded", Some(now_rfc3339())),
+            Err(_) => {
+                self.cached_session = None;
+                ConsoleSnapshot::not_running("bridge_deadline_exceeded", Some(now_rfc3339()))
+            }
         }
     }
 
     pub async fn run(mut self, console_state: ConsoleState, mut stop: watch::Receiver<bool>) {
-        let mut interval = tokio::time::interval(self.poll_interval);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut first_tick = true;
+        let mut consecutive_failures: u32 = 0;
         loop {
-            tokio::select! {
+            if first_tick {
+                first_tick = false;
+                if *stop.borrow() {
+                    break;
+                }
+            } else {
+                let delay = backoff_delay(self.poll_interval, consecutive_failures);
+                tokio::select! {
+                    biased;
+                    changed = stop.changed() => {
+                        if changed.is_err() || *stop.borrow() { break; }
+                        continue;
+                    }
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            }
+            let snapshot = tokio::select! {
                 biased;
                 changed = stop.changed() => {
                     if changed.is_err() || *stop.borrow() { break; }
+                    continue;
                 }
-                _ = interval.tick() => {
-                    let snapshot = tokio::select! {
-                        biased;
-                        changed = stop.changed() => {
-                            if changed.is_err() || *stop.borrow() { break; }
-                            continue;
-                        }
-                        snapshot = self.refresh() => snapshot,
-                    };
-                    *console_state.write().await = snapshot;
-                }
+                snapshot = self.refresh() => snapshot,
+            };
+            if snapshot.connection == ConsoleConnection::Connected {
+                consecutive_failures = 0;
+            } else {
+                consecutive_failures = consecutive_failures.saturating_add(1);
             }
+            *console_state.write().await = snapshot;
         }
     }
 
     async fn refresh_inner(&mut self) -> ConsoleSnapshot {
-        let paths = self.paths.clone();
-        let connected = tokio::task::spawn_blocking(move || {
-            if !paths.descriptor_path().exists() {
-                return Err("daemon_not_running");
-            }
-            load_validated_client(&paths).map_err(|error| error.code())
-        })
-        .await;
-        let (client, generation) = match connected {
-            Ok(Ok(connected)) => connected,
-            Ok(Err(code)) => return ConsoleSnapshot::not_running(code, Some(now_rfc3339())),
-            Err(_) => {
-                return ConsoleSnapshot::not_running("daemon_unavailable", Some(now_rfc3339()));
-            }
-        };
+        if !self.paths.descriptor_path().exists() {
+            self.cached_session = None;
+            return ConsoleSnapshot::not_running("daemon_not_running", Some(now_rfc3339()));
+        }
+        let (client, generation) =
+            match resolve_validated_client(&self.paths, &mut self.cached_session).await {
+                Ok(connected) => connected,
+                Err(error) => {
+                    return ConsoleSnapshot::not_running(error.code(), Some(now_rfc3339()));
+                }
+            };
         if self.generation.as_deref() != Some(generation.as_str()) {
             // Decisions of a replaced daemon are not decisions of this one.
             self.decisions.clear();
@@ -119,29 +133,22 @@ impl ConsolePoller {
         let health = match client.health_with_deadline(HEALTH_DEADLINE).await {
             Ok(health) => project_health(&health),
             Err(error) => {
+                self.cached_session = None;
                 return ConsoleSnapshot::not_running(error.code(), Some(now_rfc3339()));
             }
         };
-        let plugins = section(
-            client
-                .plugin_status()
-                .await
-                .map(|rows| project_plugins(&rows)),
+        let (plugins_res, routes_res, dsh_res, slots_res, decisions_res) = tokio::join!(
+            client.plugin_status(),
+            client.harness_dispatch_catalog(),
+            client.dsh_session_status(),
+            client.workflow_slots(),
+            read_decisions(&client, &self.decisions),
         );
-        let routes = section(
-            client
-                .harness_dispatch_catalog()
-                .await
-                .map(|rows| project_routes(&rows)),
-        );
-        let dsh = section(client.dsh_session_status().await.map(project_dsh_status));
-        let slots = section(
-            client
-                .workflow_slots()
-                .await
-                .map(|value| project_slots(&value)),
-        );
-        let decisions = match read_decisions(&client, &self.decisions).await {
+        let plugins = section(plugins_res.map(|rows| project_plugins(&rows)));
+        let routes = section(routes_res.map(|rows| project_routes(&rows)));
+        let dsh = section(dsh_res.map(project_dsh_status));
+        let slots = section(slots_res.map(|value| project_slots(&value)));
+        let decisions = match decisions_res {
             Ok((read, more_pending)) => {
                 self.decisions_cut |=
                     merge_decisions(&mut self.decisions, read, MAX_CONSOLE_DECISIONS);
@@ -163,6 +170,7 @@ impl ConsolePoller {
                 .is_some_and(|observed| observed == generation);
         if !unchanged {
             // A restart during the poll: the reads may mix two daemons.
+            self.cached_session = None;
             self.decisions.clear();
             self.decisions_cut = false;
             self.generation = None;

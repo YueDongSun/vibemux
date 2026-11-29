@@ -16,6 +16,7 @@ pub mod daemon_feed;
 pub mod daemon_model;
 pub mod daemon_session;
 pub mod display_text;
+pub mod poll_schedule;
 pub mod probe_env;
 pub mod project_folder;
 pub mod quick_search;

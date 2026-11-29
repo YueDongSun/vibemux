@@ -255,23 +255,66 @@ impl PushService {
                 biased;
                 changed = stop.changed() => if changed.is_err() || *stop.borrow() { break; },
                 _ = interval.tick() => {
-                    let snapshot = snapshot_state.read().await.clone();
+                    self.run_sweep(&snapshot_state, &mut stop, true).await;
+                }
+            }
+        }
+    }
+
+    /// Event-driven push delivery triggered whenever `BridgePoller` publishes
+    /// a new snapshot revision, avoiding idle polling and full snapshot clones.
+    pub async fn run_with_signal(
+        self: Arc<Self>,
+        snapshot_state: crate::control_bridge::SnapshotState,
+        mut revision: watch::Receiver<u64>,
+        mut stop: watch::Receiver<bool>,
+    ) {
+        let mut prune_interval = tokio::time::interval(Duration::from_secs(60));
+        prune_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                changed = stop.changed() => if changed.is_err() || *stop.borrow() { break; },
+                changed = revision.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let _ = *revision.borrow_and_update();
+                    self.run_sweep(&snapshot_state, &mut stop, false).await;
+                }
+                _ = prune_interval.tick() => {
                     if self.prune_stale_subscriptions().await.is_err() {
                         eprintln!("web_push_subscription_prune_failed");
                     }
-                    if !snapshot.stale {
-                        tokio::select! {
-                            biased;
-                            changed = stop.changed() => if changed.is_err() || *stop.borrow() { break; },
-                            result = tokio::time::timeout(SWEEP_DEADLINE, self.observe_snapshot(&snapshot)) => {
-                                match result {
-                                    Ok(Ok(())) => {},
-                                    Ok(Err(_)) => eprintln!("web_push_observation_failed"),
-                                    Err(_) => eprintln!("web_push_sweep_deadline_exceeded"),
-                                }
-                            }
-                        }
-                    }
+                }
+            }
+        }
+    }
+
+    async fn run_sweep(
+        &self,
+        snapshot_state: &crate::control_bridge::SnapshotState,
+        stop: &mut watch::Receiver<bool>,
+        prune: bool,
+    ) {
+        if prune && self.prune_stale_subscriptions().await.is_err() {
+            eprintln!("web_push_subscription_prune_failed");
+        }
+        let snapshot = {
+            let guard = snapshot_state.read().await;
+            if guard.stale {
+                return;
+            }
+            guard.clone()
+        };
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => {},
+            result = tokio::time::timeout(SWEEP_DEADLINE, self.observe_snapshot(&snapshot)) => {
+                match result {
+                    Ok(Ok(())) => {},
+                    Ok(Err(_)) => eprintln!("web_push_observation_failed"),
+                    Err(_) => eprintln!("web_push_sweep_deadline_exceeded"),
                 }
             }
         }

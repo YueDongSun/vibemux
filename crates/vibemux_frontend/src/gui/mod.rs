@@ -40,6 +40,8 @@ pub use supervisor_state::{
 };
 pub use theme::apply_theme;
 
+use std::sync::OnceLock;
+
 use eframe::egui::{Color32, ViewportBuilder};
 
 /// Shared palette-derived colors plus helper conversions. Rebuilt each
@@ -108,6 +110,107 @@ pub(crate) fn mix(a: &Color32, b: &Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
+/// Cached resolved colors per built-in theme, avoiding per-frame hex parsing
+/// and WCAG contrast searches across the main window, task windows, and
+/// settings theme cards.
+pub(crate) fn cached_colors(theme: crate::theme::ThemeId) -> C {
+    static CACHE: OnceLock<[(crate::theme::ThemeId, C); crate::theme::ThemeId::ALL.len()]> =
+        OnceLock::new();
+    let table = CACHE.get_or_init(|| {
+        crate::theme::ThemeId::ALL.map(|id| (id, pal(&crate::theme::palette_for(id))))
+    });
+    table
+        .iter()
+        .find_map(|(id, colors)| (*id == theme).then_some(*colors))
+        .unwrap_or_else(|| pal(&crate::theme::palette_for(theme)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn window_icon() -> eframe::egui::IconData {
+    const SIZE: usize = 64;
+    const SS: usize = 2;
+    const OUTER_V: [(f32, f32); 7] = [
+        (11.5, 16.0),
+        (20.5, 16.0),
+        (32.0, 39.5),
+        (43.5, 16.0),
+        (52.5, 16.0),
+        (35.4, 50.0),
+        (28.6, 50.0),
+    ];
+    const INNER_V: [(f32, f32); 7] = [
+        (23.5, 16.0),
+        (29.4, 16.0),
+        (32.0, 21.8),
+        (34.6, 16.0),
+        (40.5, 16.0),
+        (34.2, 29.2),
+        (29.8, 29.2),
+    ];
+    let inside_poly = |x: f32, y: f32, verts: &[(f32, f32)]| -> bool {
+        let mut inside = false;
+        for i in 0..verts.len() {
+            let (x1, y1) = verts[i];
+            let (x2, y2) = verts[(i + 1) % verts.len()];
+            if (y1 > y) != (y2 > y) && x < (x2 - x1) * (y - y1) / (y2 - y1) + x1 {
+                inside = !inside;
+            }
+        }
+        inside
+    };
+    let mut rgba = Vec::with_capacity(SIZE * SIZE * 4);
+    for py in 0..SIZE {
+        for px in 0..SIZE {
+            let mut sum = [0.0f32; 3];
+            let mut hits = 0u32;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let x = px as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let y = py as f32 + (sy as f32 + 0.5) / SS as f32;
+                    let cx = x.clamp(16.0, 48.0);
+                    let cy = y.clamp(16.0, 48.0);
+                    if (x - cx).powi(2) + (y - cy).powi(2) > 256.0 {
+                        continue;
+                    }
+                    hits += 1;
+                    let rgb = if inside_poly(x, y, &OUTER_V) {
+                        [24.0, 23.0, 21.0]
+                    } else if inside_poly(x, y, &INNER_V) {
+                        [250.0, 249.0, 245.0]
+                    } else {
+                        let t = (((x - 8.0) * 48.0 + (y - 4.0) * 56.0) / 5440.0).clamp(0.0, 1.0);
+                        [
+                            223.0 + (168.0 - 223.0) * t,
+                            123.0 + (76.0 - 123.0) * t,
+                            87.0 + (46.0 - 87.0) * t,
+                        ]
+                    };
+                    for ch in 0..3 {
+                        sum[ch] += rgb[ch];
+                    }
+                }
+            }
+            if hits == 0 {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                let d = hits as f32;
+                let a = (d / (SS * SS) as f32 * 255.0).round().clamp(0.0, 255.0) as u8;
+                rgba.extend_from_slice(&[
+                    (sum[0] / d).round().clamp(0.0, 255.0) as u8,
+                    (sum[1] / d).round().clamp(0.0, 255.0) as u8,
+                    (sum[2] / d).round().clamp(0.0, 255.0) as u8,
+                    a,
+                ]);
+            }
+        }
+    }
+    eframe::egui::IconData {
+        rgba,
+        width: SIZE as u32,
+        height: SIZE as u32,
+    }
+}
+
 /// Run the GUI shell with a pre-built view model + persisted config.
 pub fn run_gui(
     vm: crate::view_model::ViewModel,
@@ -121,6 +224,11 @@ pub fn run_gui(
             config.window_size.height as f32,
         ])
         .with_min_inner_size([960.0, 600.0]);
+    // Preserve the app bundle's multi-resolution Dock icon on macOS.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(eframe::egui::IconData::default());
+    #[cfg(not(target_os = "macos"))]
+    let viewport = viewport.with_icon(window_icon());
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()

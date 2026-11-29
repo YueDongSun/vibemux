@@ -31,7 +31,9 @@
   import Sessions_view from './components/sessions_view.svelte';
   import Task_board from './components/task_board.svelte';
   import Task_detail from './components/task_detail.svelte';
+  import Icon from './components/icon.svelte';
   import View_tabs from './components/view_tabs.svelte';
+  import { create_poll_scheduler, type poll_scheduler } from './poll_scheduler';
 
   let token = $state('');
   let token_input = $state('');
@@ -51,6 +53,9 @@
   let enrollment_input = $state('');
   let update_available = $state(false);
   let tasks_page_truncated = $state(false);
+  let poll_paused = $state(false);
+  let poll_failures = $state(0);
+  let scheduler: poll_scheduler | null = null;
 
   // Every callback belongs to one authentication generation. Aborting fetch is
   // a resource bound; checking ownership also handles already-settled responses.
@@ -87,10 +92,26 @@
   // calling it tracked would re-run this effect after every refresh and
   // turn the five-second poll into a tight loop.
   $effect(() => {
-    if (!token) return;
-    untrack(() => void refresh_board());
-    const polling_timer = window.setInterval(() => void refresh_board(), 5000);
-    return () => window.clearInterval(polling_timer);
+    if (!token) {
+      poll_paused = false;
+      poll_failures = 0;
+      return;
+    }
+    const active_scheduler = create_poll_scheduler({
+      base_ms: 5000,
+      max_ms: 30000,
+      poll: () => untrack(() => refresh_board()),
+      on_state: ({ failures, paused }) => {
+        poll_failures = failures;
+        poll_paused = paused;
+      },
+    });
+    scheduler = active_scheduler;
+    untrack(() => active_scheduler.start());
+    return () => {
+      active_scheduler.stop();
+      if (scheduler === active_scheduler) scheduler = null;
+    };
   });
 
   function on_key(event: KeyboardEvent): void {
@@ -102,7 +123,7 @@
       active_view = view;
       event.preventDefault();
     } else if (event.key === 'r' || event.key === 'R') {
-      void refresh_board();
+      trigger_refresh();
       event.preventDefault();
     }
   }
@@ -204,10 +225,10 @@
     try { await clear_authenticated_state(); } catch { /* Keep the expiry notice. */ }
   }
 
-  async function refresh_board(): Promise<void> {
-    if (board_request) return;
+  async function refresh_board(): Promise<boolean> {
+    if (board_request) return true;
     const request = begin_request();
-    if (!request) return;
+    if (!request) return false;
     board_request = request;
     busy = true;
     error_message = '';
@@ -217,7 +238,7 @@
         load_health(request.token, request.controller.signal),
         load_console(request.token, request.controller.signal),
       ]);
-      if (!request_is_current(request)) return;
+      if (!request_is_current(request)) return false;
       if (!snapshots_match(task_pages, health_page)) {
         task_pages.stale = true;
         health_page.stale = true;
@@ -236,10 +257,12 @@
         selected_activity = null;
         detail_freshness = null;
       }
+      return true;
     } catch (error) {
-      if (!request_is_current(request)) return;
+      if (!request_is_current(request)) return false;
       mark_views_stale();
       show_error(error, request);
+      return false;
     } finally {
       finish_request(request);
       if (board_request === request) {
@@ -420,6 +443,11 @@
     return buffer;
   }
 
+  function trigger_refresh(): void {
+    if (scheduler) scheduler.refresh_now();
+    else void refresh_board();
+  }
+
   function apply_update(): void {
     window.dispatchEvent(new Event('vibemux:apply_update'));
   }
@@ -432,17 +460,27 @@
 <div class="app_shell">
   <header class="top_bar">
     <a href="/" class="brand" aria-label="VibeMux Monitor home">
-      <span class="brand_mark" aria-hidden="true">V</span>
+      <span class="brand_mark" aria-hidden="true"><Icon name="brand" size={26} /></span>
       <span><strong>VibeMux</strong><small>Read-only monitor</small></span>
     </a>
     <div class="header_actions">
       {#if token}
-        <span class="connection_state" class:connected={health?.daemon?.healthy}>
+        <span
+          class="connection_state"
+          class:connected={health?.daemon?.healthy}
+          title={poll_paused ? 'Background polling paused while tab is hidden' : poll_failures > 1 ? `Backing off after ${poll_failures} failed polls` : 'Adaptive live polling active'}
+        >
           <span class="state_dot" aria-hidden="true"></span>
-          {health?.daemon?.healthy ? 'Daemon online' : 'Checking daemon'}
+          {health?.daemon?.healthy ? (poll_paused ? 'Paused' : 'Daemon online') : 'Checking daemon'}
         </span>
-        <button class="quiet_button" type="button" onclick={() => void refresh_board()} disabled={busy}>Refresh</button>
-        <button class="quiet_button" type="button" onclick={() => void sign_out()}>Sign out</button>
+        <button class="quiet_button icon_action" type="button" onclick={trigger_refresh} disabled={busy}>
+          <Icon name="refresh" size={14} spinning={busy} />
+          <span>Refresh</span>
+        </button>
+        <button class="quiet_button icon_action" type="button" onclick={() => void sign_out()}>
+          <Icon name="sign_out" size={14} />
+          <span>Sign out</span>
+        </button>
       {/if}
     </div>
   </header>

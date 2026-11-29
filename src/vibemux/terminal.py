@@ -306,7 +306,7 @@ class TmuxBackend:
                 "list-panes",
                 "-a",
                 "-F",
-                "#{pane_id}\t#{pane_current_path}\t#{pane_title}\t#{pane_dead}",
+                "#{pane_id}\t#{session_name}\t#{pane_dead}\t#{pane_current_path}\t#{pane_title}",
             ]
         )
         if result.returncode != 0:
@@ -315,17 +315,10 @@ class TmuxBackend:
             raise TerminalBackendError(result.stderr.strip() or "tmux list failed")
         panes = []
         for line in result.stdout.splitlines():
-            fields = line.split("\t", 3)
-            if len(fields) == 4:
-                panes.append(
-                    Pane(
-                        fields[0],
-                        fields[1],
-                        fields[2],
-                        fields[0].split(":", 1)[0],
-                        fields[3] != "1",
-                    )
-                )
+            fields = line.split("\t", 4)
+            if len(fields) == 5:
+                pane_id, session_name, dead, cwd, title = fields
+                panes.append(Pane(pane_id, cwd, title, session_name, dead == "0"))
         return panes
 
     def send_text(self, pane_id: str, text: str, *, submit: bool = False) -> SendReceipt:

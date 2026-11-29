@@ -100,9 +100,67 @@ pub fn install_fonts(ctx: &egui::Context) {
     }));
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn install_fonts(ctx: &egui::Context) {
-    ctx.set_fonts(build_font_definitions(|_| None));
+    use std::{fs, path::Path};
+    const MAC_FONT_DIRS: [&str; 3] = [
+        "/System/Library/Fonts",
+        "/System/Library/Fonts/Supplemental",
+        "/Library/Fonts",
+    ];
+    let resolve = |candidates: &[&str]| -> Option<Vec<u8>> {
+        for dir in MAC_FONT_DIRS {
+            for name in candidates {
+                let path = Path::new(dir).join(name);
+                if let Ok(bytes) = fs::read(&path) {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    };
+    ctx.set_fonts(build_font_definitions(|requested| match requested {
+        "segoeui.ttf" => resolve(&["SFNS.ttf", "HelveticaNeue.ttc"]),
+        "georgia.ttf" => resolve(&["Georgia.ttf", "NewYork.ttf", "Times.ttc"]),
+        "msyh.ttc" => resolve(&["PingFang.ttc", "Hiragino Sans GB.ttc", "STHeiti Light.ttc"]),
+        _ => None,
+    }));
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn install_fonts(ctx: &egui::Context) {
+    use std::{fs, path::Path};
+    const LINUX_CANDIDATES: [(&str, &[&str]); 3] = [
+        (
+            "segoeui.ttf",
+            &[
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            ],
+        ),
+        (
+            "georgia.ttf",
+            &[
+                "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+                "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+            ],
+        ),
+        (
+            "msyh.ttc",
+            &[
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            ],
+        ),
+    ];
+    ctx.set_fonts(build_font_definitions(|requested| {
+        LINUX_CANDIDATES
+            .iter()
+            .find(|(key, _)| *key == requested)
+            .and_then(|(_, paths)| paths.iter().find_map(|path| fs::read(Path::new(path)).ok()))
+    }));
 }
 
 #[cfg(test)]

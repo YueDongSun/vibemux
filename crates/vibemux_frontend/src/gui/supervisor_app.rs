@@ -93,6 +93,8 @@ pub struct SupervisorApp {
     pending_resize: Option<Instant>,
     /// Last laid-out height of the auto-sized composer panel.
     composer_panel_height: f32,
+    /// Cached composer target options, rebuilt only when `view_model` changes.
+    cached_target_options: Vec<composer::TargetOption>,
 }
 
 /// The UI state a new window opens with: the saved start page.
@@ -118,6 +120,7 @@ impl SupervisorApp {
             user_config.active_project.as_deref(),
             std::env::current_dir().ok(),
         );
+        let cached_target_options = composer::target_options(&view_model);
         Self {
             view_model,
             snapshot: Arc::new(RwLock::new(Arc::new(SupervisorSnapshot::unavailable()))),
@@ -141,6 +144,7 @@ impl SupervisorApp {
             pending_write: None,
             pending_resize: None,
             composer_panel_height: 0.0,
+            cached_target_options,
         }
     }
 
@@ -195,6 +199,7 @@ impl SupervisorApp {
 
     /// Replaces the probe view model after a re-probe.
     pub fn set_view_model(&mut self, view_model: ViewModel) {
+        self.cached_target_options = composer::target_options(&view_model);
         self.view_model = view_model;
     }
 
@@ -572,9 +577,18 @@ impl SupervisorApp {
         }
     }
 
-    /// Applies the saved density and text size to this frame's style.
-    fn apply_display_preferences(&mut self, ctx: &egui::Context) {
-        super::theme::apply_density(ctx, self.user_config.density);
+    /// Applies the active theme, density, and text size only when changed on
+    /// this context, avoiding per-frame style rebuilds.
+    fn apply_style_if_changed(&mut self, ctx: &egui::Context) {
+        let style_key = egui::Id::new("vibemux_applied_style");
+        let desired = (self.user_config.theme, self.user_config.density);
+        let applied = ctx.data(|data| data.get_temp::<(ThemeId, Density)>(style_key));
+        if applied != Some(desired) {
+            let palette = palette_for(desired.0);
+            super::apply_theme(ctx, &palette);
+            super::theme::apply_density(ctx, desired.1);
+            ctx.data_mut(|data| data.insert_temp(style_key, desired));
+        }
         if self.applied_text_size != Some(self.user_config.text_size) {
             ctx.set_zoom_factor(self.user_config.text_size.zoom_factor());
             self.applied_text_size = Some(self.user_config.text_size);
@@ -672,11 +686,6 @@ impl SupervisorApp {
             return;
         }
 
-        let input = ctx.input(|input| input.clone());
-        let ctrl = input.modifiers == Modifiers::CTRL || input.modifiers == Modifiers::COMMAND;
-        if !ctrl {
-            return;
-        }
         const DIGITS: [(Key, usize); 10] = [
             (Key::Num1, 0),
             (Key::Num2, 1),
@@ -689,7 +698,16 @@ impl SupervisorApp {
             (Key::Num9, 8),
             (Key::Num0, 9),
         ];
-        if let Some((_, index)) = DIGITS.into_iter().find(|(key, _)| input.key_pressed(*key))
+        let digit_index = ctx.input(|input| {
+            let ctrl = input.modifiers == Modifiers::CTRL || input.modifiers == Modifiers::COMMAND;
+            if !ctrl {
+                return None;
+            }
+            DIGITS
+                .into_iter()
+                .find_map(|(key, index)| input.key_pressed(key).then_some(index))
+        });
+        if let Some(index) = digit_index
             && let Ok(mut state) = self.ui_state.lock()
         {
             state.select_harness(index, self.view_model.agents.len());
@@ -701,6 +719,7 @@ impl SupervisorApp {
         root_ui: &mut egui::Ui,
         colors: &C,
         snapshot: &SupervisorSnapshot,
+        active_page: MainPage,
     ) -> Option<HeaderAction> {
         let mut requested = None;
         egui::Panel::top("supervisor_header")
@@ -749,28 +768,38 @@ impl SupervisorApp {
                         {
                             self.enqueue_refresh();
                         }
-                        for (kind, tooltip, id, action) in [
+                        for (kind, tooltip, id, action, is_active) in [
                             (
                                 design::Icon::Settings,
                                 "Settings",
                                 SETTINGS_BUTTON_ID,
                                 HeaderAction::Settings,
+                                self.settings_open,
                             ),
                             (
                                 design::Icon::Pulse,
                                 "Diagnostics",
                                 DIAGNOSTICS_BUTTON_ID,
                                 HeaderAction::Diagnostics,
+                                self.diagnostics_open,
                             ),
                             (
                                 design::Icon::Grid,
                                 "Console",
                                 CONSOLE_BUTTON_ID,
                                 HeaderAction::Console,
+                                !self.settings_open && active_page == MainPage::Console,
                             ),
                         ] {
-                            if design::icon_button(ui, colors, kind, tooltip, egui::Id::new(id))
-                                .clicked()
+                            if design::icon_button_active(
+                                ui,
+                                colors,
+                                kind,
+                                tooltip,
+                                egui::Id::new(id),
+                                is_active,
+                            )
+                            .clicked()
                             {
                                 requested = Some(action);
                             }
@@ -852,7 +881,7 @@ impl SupervisorApp {
             .ui_state
             .lock()
             .map_or_else(|_| Vec::new(), |state| state.open_task_windows());
-        let colors = super::pal(&palette_for(theme));
+        let colors = super::cached_colors(theme);
         for task_id in open_tasks {
             let title = self.with_snapshot(|snapshot| {
                 task_labels::task_window_title(
@@ -897,8 +926,13 @@ impl SupervisorApp {
                     });
                     return;
                 };
-                super::apply_theme(child_ui.ctx(), &palette_for(theme));
-                child_ui.set_style(child_ui.ctx().global_style());
+                let style_key = egui::Id::new("vibemux_task_vp_theme");
+                let child_ctx = child_ui.ctx();
+                if child_ctx.data(|data| data.get_temp::<ThemeId>(style_key)) != Some(theme) {
+                    super::apply_theme(child_ctx, &palette_for(theme));
+                    child_ctx.data_mut(|data| data.insert_temp(style_key, theme));
+                }
+                child_ui.set_style(child_ctx.global_style());
                 egui::CentralPanel::default()
                     .frame(
                         egui::Frame::new()
@@ -966,17 +1000,9 @@ impl SupervisorApp {
                 "Action queue is full. The last action was not sent; please try again.".into(),
             );
         }
-        let palette = palette_for(self.user_config.theme);
-        super::apply_theme(ctx, &palette);
-        ctx.global_style_mut(|style| {
-            style
-                .text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
-        });
-        self.apply_display_preferences(ctx);
+        self.apply_style_if_changed(ctx);
         root_ui.set_style(ctx.global_style());
-        let colors = super::pal(&palette);
-        let target_options = composer::target_options(&self.view_model);
+        let colors = super::cached_colors(self.user_config.theme);
         self.persist_if_due();
         self.handle_keyboard(ctx);
         self.sync_ask_gate();
@@ -1066,7 +1092,11 @@ impl SupervisorApp {
                 }
             }
 
-            header_action = self.render_topbar(root_ui, &colors, snapshot);
+            let current_page = self
+                .ui_state
+                .lock()
+                .map_or(MainPage::CoordinatorChat, |state| state.page());
+            header_action = self.render_topbar(root_ui, &colors, snapshot, current_page);
             if let Some(action) = header_action {
                 match action {
                     HeaderAction::Settings => self.settings_open = true,
@@ -1104,7 +1134,12 @@ impl SupervisorApp {
                     .show_inside(root_ui, |ui| {
                         if let Ok(mut state) = self.ui_state.lock() {
                             chat::content_column(ui, |ui| {
-                                composer::render(ui, &colors, &mut state, &target_options);
+                                composer::render(
+                                    ui,
+                                    &colors,
+                                    &mut state,
+                                    &self.cached_target_options,
+                                );
                             });
                         }
                     });
@@ -1202,7 +1237,12 @@ impl SupervisorApp {
                         });
                         if let Ok(mut state) = self.ui_state.lock() {
                             chat::content_column(ui, |ui| {
-                                composer::render(ui, &colors, &mut state, &target_options);
+                                composer::render(
+                                    ui,
+                                    &colors,
+                                    &mut state,
+                                    &self.cached_target_options,
+                                );
                             });
                         }
                     }
@@ -1326,27 +1366,39 @@ impl SupervisorApp {
             .lock()
             .is_ok_and(|state| state.discard_prompt_open())
         {
-            let modal = egui::Modal::new(egui::Id::new("discard_draft_prompt")).show(ctx, |ui| {
-                ui.set_width(320.0);
-                ui.label(
-                    RichText::new("Discard current draft?")
-                        .size(16.0)
-                        .color(colors.txt),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("The draft has not been sent and will be removed.")
-                        .size(13.0)
-                        .color(colors.muted),
-                );
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    let discard = ui.button("Discard").clicked();
-                    let keep = ui.button("Keep editing").clicked();
-                    (discard, keep)
-                })
-                .inner
-            });
+            let modal = egui::Modal::new(egui::Id::new("discard_draft_prompt"))
+                .frame(
+                    egui::Frame::new()
+                        .fill(colors.raised)
+                        .stroke(egui::Stroke::new(1.0, colors.border))
+                        .corner_radius(design::CARD_RADIUS)
+                        .inner_margin(egui::Margin::same(20)),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(340.0);
+                    ui.label(
+                        RichText::new("Discard current draft?")
+                            .font(super::typography::display_font(
+                                ui.ctx(),
+                                super::typography::TASK_TITLE_SIZE,
+                            ))
+                            .color(colors.txt),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("The draft has not been sent and will be removed.")
+                            .size(13.0)
+                            .color(colors.muted),
+                    );
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let discard = design::danger_button(ui, &colors, "Discard").clicked();
+                        let keep =
+                            design::action_button(ui, &colors, "Keep editing", true).clicked();
+                        (discard, keep)
+                    })
+                    .inner
+                });
             let (discard, keep) = modal.inner;
             if let Ok(mut state) = self.ui_state.lock() {
                 if discard {
@@ -1359,7 +1411,23 @@ impl SupervisorApp {
 
         self.render_task_viewports(ctx, self.user_config.theme);
         self.track_window_size(ctx);
-        ctx.request_repaint_after(Duration::from_millis(100));
+        let active_spinner = self.daemon_job.is_running()
+            || self.ask.busy()
+            || matches!(self.console.probe, console::ProbeJob::Running)
+            || matches!(self.console.workspace, console::WorkspaceLoad::Loading);
+        let has_freshness = self.with_snapshot(|snapshot| {
+            snapshot.connection.status == ConnectionStatus::Connected
+                && snapshot.observed_at.is_some()
+        });
+        if let Some(delay) = next_repaint_delay(
+            Instant::now(),
+            self.pending_write,
+            self.pending_resize,
+            active_spinner,
+            has_freshness,
+        ) {
+            ctx.request_repaint_after(delay);
+        }
     }
 }
 
@@ -1414,15 +1482,27 @@ fn drawer_contents(
 }
 
 fn connection_indicator(ui: &mut egui::Ui, colors: &C, status: ConnectionStatus) {
-    let (label, color) = match status {
-        ConnectionStatus::Connected => ("Connected", colors.ok),
-        ConnectionStatus::Connecting => ("Connecting", colors.warn),
-        ConnectionStatus::Disconnected => ("Disconnected", colors.muted),
-        ConnectionStatus::Unavailable => ("Unavailable", colors.muted),
+    let (label, dot_color, text_color) = match status {
+        ConnectionStatus::Connected => ("Connected", colors.ok, colors.ok),
+        ConnectionStatus::Connecting => ("Connecting", colors.warn, colors.warn),
+        ConnectionStatus::Disconnected => ("Disconnected", colors.muted, colors.muted),
+        ConnectionStatus::Unavailable => ("Unavailable", colors.muted, colors.muted),
     };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), 3.5, color);
-    ui.label(RichText::new(label).size(12.0).color(colors.muted));
+    let fill = super::mix(&colors.surf, &dot_color, 0.12);
+    let border = super::mix(&colors.border, &dot_color, 0.30);
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, border))
+        .corner_radius(design::PILL_RADIUS)
+        .inner_margin(egui::Margin::symmetric(9, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 3.2, dot_color);
+                ui.label(RichText::new(label).size(11.5).color(text_color));
+            });
+        });
 }
 
 fn ime_composition_active(ctx: &egui::Context) -> bool {
@@ -1432,6 +1512,46 @@ fn ime_composition_active(ctx: &egui::Context) -> bool {
             .iter()
             .any(|event| matches!(event, egui::Event::Ime(_)))
     })
+}
+
+/// Computes the next scheduled repaint delay so an idle window consumes zero
+/// background CPU/GPU frames while active spinners, debounced saves, and
+/// connected freshness timestamps remain crisp.
+fn next_repaint_delay(
+    now: Instant,
+    pending_write: Option<Instant>,
+    pending_resize: Option<Instant>,
+    active_spinner: bool,
+    has_freshness: bool,
+) -> Option<Duration> {
+    let mut best: Option<Duration> = None;
+    let mut consider = |candidate: Duration| {
+        best = Some(match best {
+            Some(current) => current.min(candidate),
+            None => candidate,
+        });
+    };
+    if active_spinner {
+        consider(Duration::from_millis(250));
+    }
+    if let Some(started) = pending_write {
+        let elapsed = now.saturating_duration_since(started);
+        let remaining = WRITE_DEBOUNCE
+            .saturating_sub(elapsed)
+            .max(Duration::from_millis(16));
+        consider(remaining);
+    }
+    if let Some(started) = pending_resize {
+        let elapsed = now.saturating_duration_since(started);
+        let remaining = RESIZE_DEBOUNCE
+            .saturating_sub(elapsed)
+            .max(Duration::from_millis(16));
+        consider(remaining);
+    }
+    if has_freshness {
+        consider(Duration::from_secs(5));
+    }
+    best
 }
 
 fn consume_due_persistence(
@@ -1708,6 +1828,7 @@ mod tests {
             pending_write: None,
             pending_resize: None,
             composer_panel_height: 0.0,
+            cached_target_options: composer::target_options(&test_view_model()),
         }
     }
 
@@ -2759,5 +2880,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn repaint_scheduler_is_idle_when_quiet_and_prompt_when_active() {
+        let now = Instant::now();
+        assert_eq!(next_repaint_delay(now, None, None, false, false), None);
+        assert_eq!(
+            next_repaint_delay(now, None, None, false, true),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            next_repaint_delay(now, None, None, true, true),
+            Some(Duration::from_millis(250))
+        );
+        let debounce = next_repaint_delay(now, Some(now), None, false, true).unwrap();
+        assert!(debounce <= WRITE_DEBOUNCE && debounce >= Duration::from_millis(16));
     }
 }

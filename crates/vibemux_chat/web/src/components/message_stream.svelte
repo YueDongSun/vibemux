@@ -99,7 +99,7 @@
       </div>
       {#each conversation.messages.slice(start) as message, index (message.id)}{@const user =
           message.role === "user"}{@const artifact =
-          !user && extract_artifact(message.content || "")}
+          !user && message.status !== "streaming" && extract_artifact(message.content || "")}
         <article
           class="message"
           class:user-message={user}

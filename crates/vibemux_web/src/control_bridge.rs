@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use tokio::sync::{RwLock, watch};
+use tokio::sync::{RwLock, Semaphore, watch};
 use uuid::Uuid;
 use vibemux_types::{TaskId, frontend::FrontendTasksQuery};
 use vibemuxd::{
@@ -20,6 +20,18 @@ pub const MAX_BRIDGE_TASKS: usize = 256;
 pub const MAX_TASK_TITLE_CHARS: usize = 160;
 const MAX_CONTROL_PAGE: u32 = 32;
 const REFRESH_DEADLINE: Duration = Duration::from_secs(30);
+const MAX_CONCURRENT_DETAIL_READS: usize = 8;
+const MAX_BACKOFF_FLOOR: Duration = Duration::from_secs(30);
+
+/// Exponential backoff delay for consecutive offline polls, capped cleanly.
+pub(crate) fn backoff_delay(base: Duration, consecutive_failures: u32) -> Duration {
+    if consecutive_failures == 0 {
+        return base;
+    }
+    let shift = (consecutive_failures - 1).min(4);
+    let cap = base.saturating_mul(4).max(MAX_BACKOFF_FLOOR);
+    base.saturating_mul(1u32 << shift).min(cap)
+}
 
 pub type SnapshotState = Arc<RwLock<BridgeSnapshot>>;
 
@@ -197,10 +209,22 @@ impl BridgeError {
     }
 }
 
+#[derive(Clone)]
+struct CachedBridgeTask {
+    latest_sequence: u64,
+    detail_revision: u64,
+    task: BridgeTask,
+    activity: BridgeTaskActivity,
+}
+
 pub struct BridgePoller {
     paths: DaemonPaths,
     poll_interval: Duration,
     last_client: Option<ControlClient>,
+    cached_session: Option<(ControlClient, String)>,
+    cached_generation: Option<String>,
+    cached_project_id: Option<String>,
+    cached_tasks: BTreeMap<String, CachedBridgeTask>,
     task_links: Vec<TrackedTaskLinks>,
 }
 
@@ -215,6 +239,10 @@ impl BridgePoller {
                 poll_interval
             },
             last_client: None,
+            cached_session: None,
+            cached_generation: None,
+            cached_project_id: None,
+            cached_tasks: BTreeMap::new(),
             task_links: Vec::new(),
         }
     }
@@ -228,38 +256,70 @@ impl BridgePoller {
     }
 
     pub async fn refresh(&mut self) -> Result<BridgeSnapshot, BridgeError> {
-        tokio::time::timeout(REFRESH_DEADLINE, self.refresh_inner())
+        let result = tokio::time::timeout(REFRESH_DEADLINE, self.refresh_inner())
             .await
-            .map_err(|_| BridgeError::Deadline)?
+            .map_err(|_| BridgeError::Deadline)?;
+        if result.is_err() {
+            self.cached_session = None;
+        }
+        result
     }
 
-    pub async fn run(mut self, snapshot_state: SnapshotState, mut stop: watch::Receiver<bool>) {
-        let mut interval = tokio::time::interval(self.poll_interval);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    pub async fn run(self, snapshot_state: SnapshotState, stop: watch::Receiver<bool>) {
+        let (revision, _rx) = watch::channel(0_u64);
+        self.run_with_notifier(snapshot_state, revision, stop).await;
+    }
+
+    /// Runs the bridge poll loop, publishing an incrementing revision number
+    /// whenever a fresh snapshot is stored so downstream consumers such as
+    /// `PushService` wake only when observations change.
+    pub async fn run_with_notifier(
+        mut self,
+        snapshot_state: SnapshotState,
+        revision: watch::Sender<u64>,
+        mut stop: watch::Receiver<bool>,
+    ) {
+        let mut first_tick = true;
+        let mut consecutive_failures: u32 = 0;
+        let mut seq: u64 = 0;
         loop {
-            tokio::select! {
+            if first_tick {
+                first_tick = false;
+                if *stop.borrow() {
+                    break;
+                }
+            } else {
+                let delay = backoff_delay(self.poll_interval, consecutive_failures);
+                tokio::select! {
+                    biased;
+                    changed = stop.changed() => {
+                        if changed.is_err() || *stop.borrow() { break; }
+                        continue;
+                    }
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            }
+            let result = tokio::select! {
                 biased;
                 changed = stop.changed() => {
                     if changed.is_err() || *stop.borrow() { break; }
+                    continue;
                 }
-                _ = interval.tick() => {
-                    let result = tokio::select! {
-                        biased;
-                        changed = stop.changed() => {
-                            if changed.is_err() || *stop.borrow() { break; }
-                            continue;
-                        }
-                        result = self.refresh() => result,
-                    };
-                    match result {
-                        Ok(snapshot) => *snapshot_state.write().await = snapshot,
-                        Err(_) => {
-                            let mut snapshot = snapshot_state.write().await;
-                            snapshot.stale = true;
-                            for task in &mut snapshot.tasks {
-                                task.title = None;
-                            }
-                        }
+                result = self.refresh() => result,
+            };
+            match result {
+                Ok(snapshot) => {
+                    consecutive_failures = 0;
+                    *snapshot_state.write().await = snapshot;
+                    seq = seq.wrapping_add(1);
+                    revision.send_replace(seq);
+                }
+                Err(_) => {
+                    consecutive_failures = consecutive_failures.saturating_add(1);
+                    let mut snapshot = snapshot_state.write().await;
+                    snapshot.stale = true;
+                    for task in &mut snapshot.tasks {
+                        task.title = None;
                     }
                 }
             }
@@ -267,11 +327,8 @@ impl BridgePoller {
     }
 
     async fn refresh_inner(&mut self) -> Result<BridgeSnapshot, BridgeError> {
-        let paths = self.paths.clone();
         let (client, descriptor_generation) =
-            tokio::task::spawn_blocking(move || load_validated_client(&paths))
-                .await
-                .map_err(|_| BridgeError::DaemonUnavailable)??;
+            resolve_validated_client(&self.paths, &mut self.cached_session).await?;
         let generation_changed = self
             .last_client
             .as_ref()
@@ -284,6 +341,11 @@ impl BridgePoller {
             return Err(BridgeError::ControlUnavailable);
         }
         let generation = generation_for(&health, &descriptor_generation);
+        if self.cached_generation.as_deref() != Some(generation.as_str()) {
+            self.cached_tasks.clear();
+            self.cached_project_id = None;
+            self.cached_generation = Some(generation.clone());
+        }
         let dsh_status = match client.dsh_session_status().await {
             Ok(status) => Some(project_dsh_status(status)),
             Err(error)
@@ -296,15 +358,14 @@ impl BridgePoller {
             }
             Err(_) => return Err(BridgeError::ControlUnavailable),
         };
-        let mut tasks = Vec::new();
-        let mut activity = BTreeMap::new();
+        let mut summaries = Vec::new();
         let mut after = None;
         let mut truncated = false;
         let mut project_id = None;
-        while tasks.len() < MAX_BRIDGE_TASKS {
+        while summaries.len() < MAX_BRIDGE_TASKS {
             let query = FrontendTasksQuery {
                 after,
-                limit: MAX_CONTROL_PAGE.min((MAX_BRIDGE_TASKS - tasks.len()) as u32),
+                limit: MAX_CONTROL_PAGE.min((MAX_BRIDGE_TASKS - summaries.len()) as u32),
             };
             let page = client
                 .frontend_tasks(query)
@@ -320,70 +381,13 @@ impl BridgePoller {
                 }
                 project_id = Some(observed_project_id);
             }
-            let ids: Vec<TaskId> = page.tasks.iter().map(|task| task.task_id).collect();
-            for id in ids {
-                if let Some(detail) = client
-                    .frontend_task(id)
-                    .await
-                    .map_err(|_| BridgeError::ControlUnavailable)?
-                {
-                    let task_activity = project_activity(&detail);
-                    let mut projected = project_task(detail);
-                    if let Some(link) = self
-                        .task_links
-                        .iter()
-                        .find(|link| link.task_id == projected.task_id)
-                    {
-                        if let Some(dispatch_id) = &link.dispatch_id {
-                            let status = client
-                                .harness_dispatch_status(
-                                    dispatch_id.parse().map_err(|_| BridgeError::InvalidLinks)?,
-                                )
-                                .await
-                                .map_err(|_| BridgeError::ControlUnavailable)?;
-                            if status.task_id.to_string() != projected.task_id {
-                                return Err(BridgeError::ControlUnavailable);
-                            }
-                            projected.dispatch = Some(BridgeLinkedStatus {
-                                id: dispatch_id.clone(),
-                                state: format!("{:?}", status.phase).to_ascii_lowercase(),
-                                sequence: Some(status.version),
-                            });
-                        }
-                        if let Some(workflow_id) = &link.workflow_id {
-                            let workflow_id_parsed = workflow_id
-                                .parse::<Uuid>()
-                                .map_err(|_| BridgeError::InvalidLinks)?;
-                            let status = client
-                                .workflow_status(workflow_id_parsed)
-                                .await
-                                .map_err(|_| BridgeError::ControlUnavailable)?;
-                            if status.get("workflow_id").and_then(|value| value.as_str())
-                                != Some(workflow_id.as_str())
-                            {
-                                return Err(BridgeError::ControlUnavailable);
-                            }
-                            projected.workflow = Some(BridgeLinkedStatus {
-                                id: workflow_id.clone(),
-                                state: status
-                                    .get("phase")
-                                    .and_then(|value| value.as_str())
-                                    .ok_or(BridgeError::ControlUnavailable)?
-                                    .to_owned(),
-                                sequence: status.get("version").and_then(|value| value.as_u64()),
-                            });
-                        }
-                    }
-                    activity.insert(projected.task_id.clone(), task_activity);
-                    tasks.push(projected);
-                    if tasks.len() >= MAX_BRIDGE_TASKS {
-                        break;
-                    }
-                }
+            summaries.extend(page.tasks);
+            if summaries.len() > MAX_BRIDGE_TASKS {
+                summaries.truncate(MAX_BRIDGE_TASKS);
             }
             if let Some(cursor) = page.next_cursor {
                 after = Some(cursor);
-                if tasks.len() >= MAX_BRIDGE_TASKS {
+                if summaries.len() >= MAX_BRIDGE_TASKS {
                     truncated = true;
                     break;
                 }
@@ -391,6 +395,136 @@ impl BridgePoller {
                 break;
             }
         }
+        if self.cached_project_id != project_id {
+            self.cached_tasks.clear();
+            self.cached_project_id = project_id.clone();
+        }
+        let mut stale_ids = Vec::new();
+        for summary in &summaries {
+            let key = summary.task_id.to_string();
+            let hit = self.cached_tasks.get(&key).is_some_and(|cached| {
+                cached.latest_sequence == summary.latest_sequence
+                    && cached.detail_revision == summary.detail_revision
+                    && summary.detail_revision > 0
+            });
+            if !hit {
+                stale_ids.push((
+                    summary.task_id,
+                    summary.latest_sequence,
+                    summary.detail_revision,
+                ));
+            }
+        }
+        // Fetch changed or newly observed task details with bounded concurrency.
+        let mut fetched: BTreeMap<String, (u64, u64, BridgeTask, BridgeTaskActivity)> =
+            BTreeMap::new();
+        if !stale_ids.is_empty() {
+            let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_DETAIL_READS));
+            let mut in_flight = Vec::with_capacity(stale_ids.len());
+            for (id, latest_sequence, detail_revision) in stale_ids {
+                let permit = Arc::clone(&permits)
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| BridgeError::ControlUnavailable)?;
+                let client = client.clone();
+                in_flight.push(tokio::spawn(async move {
+                    let _permit = permit;
+                    let detail = client
+                        .frontend_task(id)
+                        .await
+                        .map_err(|_| BridgeError::ControlUnavailable)?;
+                    Ok::<_, BridgeError>((id, latest_sequence, detail_revision, detail))
+                }));
+            }
+            for handle in in_flight {
+                let (id, latest_sequence, detail_revision, detail) = handle
+                    .await
+                    .map_err(|_| BridgeError::ControlUnavailable)??;
+                if let Some(detail) = detail {
+                    let task_activity = project_activity(&detail);
+                    let projected = project_task(detail);
+                    fetched.insert(
+                        id.to_string(),
+                        (latest_sequence, detail_revision, projected, task_activity),
+                    );
+                }
+            }
+        }
+        let mut next_cache = BTreeMap::new();
+        let mut tasks = Vec::with_capacity(summaries.len());
+        let mut activity = BTreeMap::new();
+        for summary in summaries {
+            let key = summary.task_id.to_string();
+            let entry = if let Some((latest_sequence, detail_revision, projected, task_activity)) =
+                fetched.remove(&key)
+            {
+                Some(CachedBridgeTask {
+                    latest_sequence,
+                    detail_revision,
+                    task: projected,
+                    activity: task_activity,
+                })
+            } else {
+                self.cached_tasks.get(&key).cloned()
+            };
+            let Some(cached) = entry else {
+                continue;
+            };
+            let mut projected = cached.task.clone();
+            let task_activity = cached.activity.clone();
+            if let Some(link) = self
+                .task_links
+                .iter()
+                .find(|link| link.task_id == projected.task_id)
+            {
+                if let Some(dispatch_id) = &link.dispatch_id {
+                    let status = client
+                        .harness_dispatch_status(
+                            dispatch_id.parse().map_err(|_| BridgeError::InvalidLinks)?,
+                        )
+                        .await
+                        .map_err(|_| BridgeError::ControlUnavailable)?;
+                    if status.task_id.to_string() != projected.task_id {
+                        return Err(BridgeError::ControlUnavailable);
+                    }
+                    projected.dispatch = Some(BridgeLinkedStatus {
+                        id: dispatch_id.clone(),
+                        state: format!("{:?}", status.phase).to_ascii_lowercase(),
+                        sequence: Some(status.version),
+                    });
+                }
+                if let Some(workflow_id) = &link.workflow_id {
+                    let workflow_id_parsed = workflow_id
+                        .parse::<Uuid>()
+                        .map_err(|_| BridgeError::InvalidLinks)?;
+                    let status = client
+                        .workflow_status(workflow_id_parsed)
+                        .await
+                        .map_err(|_| BridgeError::ControlUnavailable)?;
+                    if status.get("workflow_id").and_then(|value| value.as_str())
+                        != Some(workflow_id.as_str())
+                    {
+                        return Err(BridgeError::ControlUnavailable);
+                    }
+                    projected.workflow = Some(BridgeLinkedStatus {
+                        id: workflow_id.clone(),
+                        state: status
+                            .get("phase")
+                            .and_then(|value| value.as_str())
+                            .ok_or(BridgeError::ControlUnavailable)?
+                            .to_owned(),
+                        sequence: status.get("version").and_then(|value| value.as_u64()),
+                    });
+                }
+            }
+            next_cache.insert(key.clone(), cached);
+            activity.insert(key, task_activity);
+            tasks.push(projected);
+            if tasks.len() >= MAX_BRIDGE_TASKS {
+                break;
+            }
+        }
+        self.cached_tasks = next_cache;
         if tasks.len() > MAX_BRIDGE_TASKS {
             return Err(BridgeError::Capacity);
         }
@@ -401,6 +535,8 @@ impl BridgePoller {
                 .map_err(|_| BridgeError::DaemonUnavailable)?
                 .map_err(|_| BridgeError::DaemonUnavailable)?;
         if observed_generation != descriptor_generation {
+            self.cached_session = None;
+            self.cached_tasks.clear();
             return Err(BridgeError::GenerationChanged);
         }
         self.last_client = Some(client);
@@ -418,6 +554,50 @@ impl BridgePoller {
             truncated: truncated && !generation_changed,
             activity,
         })
+    }
+}
+
+/// Reuse a previously verified control client while the published descriptor
+/// fingerprint stays identical, avoiding repeated runtime-dir / ACL walks on
+/// every poll. Any missing file, fingerprint change, or failure forces full
+/// re-verification.
+pub(crate) async fn resolve_validated_client(
+    paths: &DaemonPaths,
+    cached: &mut Option<(ControlClient, String)>,
+) -> Result<(ControlClient, String), BridgeError> {
+    let descriptor_path = paths.descriptor_path().to_owned();
+    let cached_generation = cached.as_ref().map(|(_, generation)| generation.clone());
+    let paths_clone = paths.clone();
+    let resolved = tokio::task::spawn_blocking(move || {
+        if !descriptor_path.exists() {
+            return Err(BridgeError::DaemonUnavailable);
+        }
+        if let Some(expected) = cached_generation
+            && let Ok(current) = descriptor_fingerprint(&descriptor_path)
+            && current == expected
+        {
+            return Ok(None);
+        }
+        load_validated_client(&paths_clone).map(Some)
+    })
+    .await
+    .map_err(|_| BridgeError::DaemonUnavailable)?;
+    match resolved {
+        Ok(None) => {
+            if let Some(existing) = cached.clone() {
+                Ok(existing)
+            } else {
+                Err(BridgeError::DaemonUnavailable)
+            }
+        }
+        Ok(Some(fresh)) => {
+            *cached = Some(fresh.clone());
+            Ok(fresh)
+        }
+        Err(error) => {
+            *cached = None;
+            Err(error)
+        }
     }
 }
 

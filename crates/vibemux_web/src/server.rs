@@ -20,7 +20,8 @@ use include_dir::{Dir, include_dir};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    sync::{Arc, Mutex},
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
@@ -274,27 +275,49 @@ pub fn mime_type(path: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
+fn cached_asset_etag(bytes: &'static [u8]) -> Option<HeaderValue> {
+    static ETAGS: OnceLock<Mutex<HashMap<(usize, usize), HeaderValue>>> = OnceLock::new();
+    let key = (bytes.as_ptr() as usize, bytes.len());
+    let cache = ETAGS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(existing) = guard.get(&key)
+    {
+        return Some(existing.clone());
+    }
+    let formatted = format!("\"{}\"", URL_SAFE_NO_PAD.encode(Sha256::digest(bytes)));
+    let header_value = HeaderValue::from_str(&formatted).ok()?;
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, header_value.clone());
+    }
+    Some(header_value)
+}
+
 fn asset_response(bytes: &'static [u8], mime: &'static str, request: &Request<Body>) -> Response {
-    let etag = format!("\"{}\"", URL_SAFE_NO_PAD.encode(Sha256::digest(bytes)));
-    let matches = request
-        .headers()
-        .get(header::IF_NONE_MATCH)
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|value| {
-            value.split(',').any(|candidate| {
-                let value = candidate
-                    .trim()
-                    .strip_prefix("W/")
-                    .unwrap_or(candidate.trim());
-                value == etag || value == "*"
-            })
-        });
+    let etag_header = cached_asset_etag(bytes);
+    let etag_str = etag_header
+        .as_ref()
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    let matches = !etag_str.is_empty()
+        && request
+            .headers()
+            .get(header::IF_NONE_MATCH)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|value| {
+                value.split(',').any(|candidate| {
+                    let value = candidate
+                        .trim()
+                        .strip_prefix("W/")
+                        .unwrap_or(candidate.trim());
+                    value == etag_str || value == "*"
+                })
+            });
     let mut response = if matches {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         ([(header::CONTENT_TYPE, mime)], bytes).into_response()
     };
-    if let Ok(etag) = HeaderValue::from_str(&etag) {
+    if let Some(etag) = etag_header {
         response.headers_mut().insert(header::ETAG, etag);
     }
     response.headers_mut().insert(

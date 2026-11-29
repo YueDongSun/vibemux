@@ -179,20 +179,39 @@ fn task_row(
     state: &mut SupervisorUiState,
     actions: &UiActionQueue,
 ) {
+    let selected = state.details_open() && state.selected_task_id() == Some(task.task_id.as_str());
     let background = ui.painter().add(egui::Shape::Noop);
     let inner = egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(16, 12))
+        .inner_margin(egui::Margin::symmetric(16, 13))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             task_row_contents(ui, ctx, c, snapshot, task, state, actions);
         });
     let rect = inner.response.rect;
-    if ui.rect_contains_pointer(rect) {
-        ui.painter().set(
-            background,
-            egui::epaint::RectShape::filled(rect, design::CARD_RADIUS, c.raised),
-        );
-    }
+    let hovered = ui.rect_contains_pointer(rect);
+    let (fill, stroke) = if selected {
+        (
+            super::mix(&c.raised, &c.accent, 0.08),
+            egui::Stroke::new(1.0, super::mix(&c.border, &c.accent, 0.55)),
+        )
+    } else if hovered {
+        (c.raised, egui::Stroke::new(1.0, c.border))
+    } else {
+        (
+            super::mix(&c.bg, &c.raised, 0.45),
+            egui::Stroke::new(1.0, super::mix(&c.bg, &c.border, 0.65)),
+        )
+    };
+    ui.painter().set(
+        background,
+        egui::epaint::RectShape::new(
+            rect,
+            design::CARD_RADIUS,
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        ),
+    );
 }
 
 fn task_row_contents(

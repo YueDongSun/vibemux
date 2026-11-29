@@ -1,7 +1,7 @@
 //! Background reader of content-free daemon state for the console.
 //!
-//! One thread with a current-thread runtime polls the daemon every
-//! `POLL_INTERVAL` and on request, and publishes an immutable `DaemonView`.
+//! One thread with a current-thread runtime polls the daemon on an adaptive
+//! schedule and on request, and publishes an immutable `DaemonView`.
 //! It calls only read operations: no prompt, transcript, output page, or
 //! state change, and it never starts or recovers a daemon.
 use std::{io, path::Path, sync::Arc, thread::JoinHandle, time::Duration};
@@ -13,14 +13,18 @@ use vibemuxd::{
     process::DaemonPaths,
 };
 
+use crate::change_notifier::{ChangeNotifier, NoopNotifier};
 use crate::daemon_model::{
     DaemonView, DecisionRow, MAX_DECISIONS, Section, TaskDetailView, merge_decisions,
     project_decision, project_dsh, project_health, project_plugins, project_routes, project_slots,
     project_task_detail, project_tasks, unavailable,
 };
 use crate::daemon_session::DaemonSession;
+use crate::poll_schedule::PollSchedule;
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
+const ACTIVE_POLL_INTERVAL: Duration = Duration::from_secs(3);
+const MAX_BACKOFF_INTERVAL: Duration = Duration::from_secs(30);
 /// Pending UI requests; a full queue drops the request rather than block.
 pub const REQUEST_CAPACITY: usize = 8;
 pub const MAX_DECISION_PAGES_PER_POLL: usize = 4;
@@ -48,12 +52,28 @@ pub struct DaemonFeed {
 impl DaemonFeed {
     /// Starts the feed for the daemon of `project_root`.
     pub fn start(project_root: &Path) -> io::Result<Self> {
+        Self::start_with_notifier(project_root, Arc::new(NoopNotifier))
+    }
+
+    /// Starts the feed for `project_root` and wakes `notifier` whenever a
+    /// fresh observation is published.
+    pub fn start_with_notifier(
+        project_root: &Path,
+        notifier: Arc<dyn ChangeNotifier>,
+    ) -> io::Result<Self> {
         let paths = DaemonPaths::from_project_root(project_root)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.code()))?;
-        Self::start_for_paths(paths)
+        Self::start_for_paths_with_notifier(paths, notifier)
     }
 
     pub fn start_for_paths(paths: DaemonPaths) -> io::Result<Self> {
+        Self::start_for_paths_with_notifier(paths, Arc::new(NoopNotifier))
+    }
+
+    pub fn start_for_paths_with_notifier(
+        paths: DaemonPaths,
+        notifier: Arc<dyn ChangeNotifier>,
+    ) -> io::Result<Self> {
         let (requests, receiver) = mpsc::channel(REQUEST_CAPACITY);
         let (updates, views) = watch::channel(Arc::new(DaemonView::waiting()));
         let (stop, stopped) = watch::channel(false);
@@ -64,11 +84,14 @@ impl DaemonFeed {
                     .enable_all()
                     .build()
                 {
-                    Ok(runtime) => runtime.block_on(feed_loop(paths, updates, receiver, stopped)),
+                    Ok(runtime) => {
+                        runtime.block_on(feed_loop(paths, updates, receiver, stopped, notifier))
+                    }
                     Err(_) => {
                         updates.send_replace(Arc::new(DaemonView::not_running(
                             "console_runtime_unavailable",
                         )));
+                        notifier.notify();
                     }
                 }
             })?;
@@ -112,6 +135,24 @@ struct FeedState {
     opened: Option<String>,
     /// Newest first, at most `MAX_DECISIONS`.
     decisions: Vec<DecisionRow>,
+    /// Last disconnected connection text published, used to suppress
+    /// redundant idle notifications while the daemon stays offline.
+    last_disconnected: Option<String>,
+}
+
+fn drain_coalesced_requests(
+    first: FeedRequest,
+    requests: &mut mpsc::Receiver<FeedRequest>,
+    state: &mut FeedState,
+) {
+    if let FeedRequest::OpenTask(task_id) = first {
+        state.opened = Some(task_id);
+    }
+    while let Ok(queued) = requests.try_recv() {
+        if let FeedRequest::OpenTask(task_id) = queued {
+            state.opened = Some(task_id);
+        }
+    }
 }
 
 async fn feed_loop(
@@ -119,28 +160,67 @@ async fn feed_loop(
     updates: watch::Sender<Arc<DaemonView>>,
     mut requests: mpsc::Receiver<FeedRequest>,
     mut stopped: watch::Receiver<bool>,
+    notifier: Arc<dyn ChangeNotifier>,
 ) {
-    let mut tick = tokio::time::interval(POLL_INTERVAL);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut schedule = PollSchedule::new(ACTIVE_POLL_INTERVAL, POLL_INTERVAL, MAX_BACKOFF_INTERVAL);
     let mut state = FeedState::default();
+    let mut first_poll = true;
     loop {
-        tokio::select! {
-            biased;
-            _ = stopped.changed() => break,
-            request = requests.recv() => match request {
-                Some(FeedRequest::Refresh) => {}
-                Some(FeedRequest::OpenTask(task_id)) => state.opened = Some(task_id),
-                None => break,
-            },
-            _ = tick.tick() => {}
-        }
+        let explicit_request = if first_poll {
+            first_poll = false;
+            true
+        } else {
+            let delay = schedule.next_delay();
+            tokio::select! {
+                biased;
+                _ = stopped.changed() => break,
+                request = requests.recv() => match request {
+                    Some(request) => {
+                        drain_coalesced_requests(request, &mut requests, &mut state);
+                        schedule.reset();
+                        true
+                    }
+                    None => break,
+                },
+                _ = tokio::time::sleep(delay) => false,
+            }
+        };
         let view = tokio::select! {
             biased;
             _ = stopped.changed() => break,
             view = poll(&paths, &mut state) => view,
         };
-        updates.send_replace(Arc::new(view));
+        let connected = view.connection == "connected";
+        if connected {
+            state.last_disconnected = None;
+            schedule.record_connected(has_active_work(&view));
+            updates.send_replace(Arc::new(view));
+            notifier.notify();
+        } else {
+            schedule.record_failure();
+            let unchanged_offline = !explicit_request
+                && state.last_disconnected.as_deref() == Some(view.connection.as_str());
+            if !unchanged_offline {
+                state.last_disconnected = Some(view.connection.clone());
+                updates.send_replace(Arc::new(view));
+                notifier.notify();
+            }
+        }
     }
+}
+
+fn has_active_work(view: &DaemonView) -> bool {
+    let active_task = matches!(
+        &view.tasks,
+        Section::Loaded(list) if list.rows.iter().any(|task| {
+            matches!(task.status.as_str(), "in_progress" | "running")
+        })
+    );
+    let active_dsh = matches!(
+        &view.dsh,
+        Section::Loaded(dsh) if dsh.transport_open && dsh.phase != "idle" && dsh.phase != "closed"
+    );
+    active_task || active_dsh
 }
 
 /// Turns read results into sections and remembers whether any failure means
@@ -168,7 +248,12 @@ impl Reads {
 
 async fn poll(paths: &DaemonPaths, state: &mut FeedState) -> DaemonView {
     let client = match state.session.connect(paths) {
-        Ok((client, _)) => client,
+        Ok((client, changed)) => {
+            if changed {
+                state.decisions.clear();
+            }
+            client
+        }
         Err(code) => {
             state.session.invalidate();
             return DaemonView::not_running(&code);
@@ -182,42 +267,34 @@ async fn poll(paths: &DaemonPaths, state: &mut FeedState) -> DaemonView {
             return DaemonView::not_running(error.code());
         }
     };
+    let opened = state.opened.as_deref();
+    let (plugins_res, routes_res, tasks_res, dsh_res, slots_res, task_detail_res, decisions_res) = tokio::join!(
+        client.plugin_status(),
+        client.harness_dispatch_catalog(),
+        client.frontend_tasks(FrontendTasksQuery::default()),
+        client.dsh_session_status(),
+        client.workflow_slots(),
+        async {
+            match opened {
+                None => None,
+                Some(task_id) => Some(fetch_task_detail(&client, task_id).await),
+            }
+        },
+        read_decisions(&client, &state.decisions),
+    );
     let mut reads = Reads::default();
-    let plugins = reads.section(
-        client
-            .plugin_status()
-            .await
-            .map(|rows| project_plugins(&rows)),
-    );
-    let routes = reads.section(
-        client
-            .harness_dispatch_catalog()
-            .await
-            .map(|rows| project_routes(&rows)),
-    );
-    let tasks = reads.section(
-        client
-            .frontend_tasks(FrontendTasksQuery::default())
-            .await
-            .map(|page| project_tasks(&page)),
-    );
-    let dsh = reads.section(
-        client
-            .dsh_session_status()
-            .await
-            .map(|status| project_dsh(&status)),
-    );
-    let slots = reads.section(
-        client
-            .workflow_slots()
-            .await
-            .map(|value| project_slots(&value)),
-    );
-    let task_detail = match state.opened.as_deref() {
-        None => None,
-        Some(task_id) => Some(read_task_detail(&client, task_id, &mut reads).await),
-    };
-    let decisions = match read_decisions(&client, &state.decisions).await {
+    let plugins = reads.section(plugins_res.map(|rows| project_plugins(&rows)));
+    let routes = reads.section(routes_res.map(|rows| project_routes(&rows)));
+    let tasks = reads.section(tasks_res.map(|page| project_tasks(&page)));
+    let dsh = reads.section(dsh_res.map(|status| project_dsh(&status)));
+    let slots = reads.section(slots_res.map(|value| project_slots(&value)));
+    let task_detail = task_detail_res.map(|result| match result {
+        TaskDetailFetch::InvalidId => Section::Unavailable(unavailable("frontend_invalid_task_id")),
+        TaskDetailFetch::NotFound => Section::Unavailable(unavailable("frontend_task_not_found")),
+        TaskDetailFetch::Loaded(detail) => Section::Loaded(detail),
+        TaskDetailFetch::Error(error) => reads.section(Err(error)),
+    });
+    let decisions = match decisions_res {
         Ok(read) => {
             merge_decisions(&mut state.decisions, read, MAX_DECISIONS);
             Section::Loaded(state.decisions.clone())
@@ -243,20 +320,24 @@ async fn poll(paths: &DaemonPaths, state: &mut FeedState) -> DaemonView {
     }
 }
 
-async fn read_task_detail(
-    client: &ControlClient,
-    task_id: &str,
-    reads: &mut Reads,
-) -> Section<TaskDetailView> {
+enum TaskDetailFetch {
+    InvalidId,
+    NotFound,
+    Loaded(TaskDetailView),
+    Error(ControlError),
+}
+
+async fn fetch_task_detail(client: &ControlClient, task_id: &str) -> TaskDetailFetch {
     let Ok(task_id) = task_id.parse::<TaskId>() else {
-        return Section::Unavailable(unavailable("frontend_invalid_task_id"));
+        return TaskDetailFetch::InvalidId;
     };
     match client.frontend_task(task_id).await {
-        Ok(Some(detail)) => Section::Loaded(project_task_detail(&detail)),
-        Ok(None) => Section::Unavailable(unavailable("frontend_task_not_found")),
-        Err(error) => reads.section(Err(error)),
+        Ok(Some(detail)) => TaskDetailFetch::Loaded(project_task_detail(&detail)),
+        Ok(None) => TaskDetailFetch::NotFound,
+        Err(error) => TaskDetailFetch::Error(error),
     }
 }
+
 /// Re-reads from the oldest kept decision, because a kept decision can be
 /// consumed after it was recorded, then continues forward. Bounded to
 /// `MAX_DECISION_PAGES_PER_POLL` pages; a longer history catches up over the

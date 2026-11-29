@@ -1,1 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="10" fill="#f4f0e9"/><g stroke="#b65e3d" stroke-width="3"><path d="M20 5v30M5 20h30M9 9l22 22M9 31L31 9M13 6l14 28M6 13l28 14M6 27L34 13M13 34L27 6"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="vmx_bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DF7B57" />
+      <stop offset="52%" stop-color="#C96442" />
+      <stop offset="100%" stop-color="#A84C2E" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#vmx_bg)" />
+  <path d="M11.5 16H20.5L32 39.5L43.5 16H52.5L35.4 50H28.6L11.5 16Z" fill="#181715" />
+  <path d="M23.5 16H29.4L32 21.8L34.6 16H40.5L34.2 29.2H29.8L23.5 16Z" fill="#FAF9F5" />
+</svg>

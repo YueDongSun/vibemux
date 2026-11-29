@@ -1,7 +1,12 @@
 #![forbid(unsafe_code)]
 //! Blocking SQLite persistence boundary for canonical state and events.
 
-use std::{path::Path, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    path::Path,
+    time::Duration,
+};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::Value;
@@ -247,8 +252,24 @@ pub struct HarnessSwitchOutcome {
     pub to: String,
 }
 
+/// Cached per-task `detail_revision` map invalidated whenever the store's
+/// event log, connection write counter, or SQLite `data_version` changes.
+pub(crate) struct DetailRevisionsCache {
+    pub(crate) project_id: ProjectId,
+    pub(crate) max_event_sequence: u64,
+    pub(crate) total_changes: u64,
+    pub(crate) data_version: i64,
+    pub(crate) revisions: BTreeMap<vibemux_types::TaskId, u64>,
+}
+
 pub struct SqliteStore {
     connection: Connection,
+    // The first canonical event's project_id is immutable once inserted;
+    // caching it avoids a query + JSON parse on every frontend poll.
+    cached_project_id: Cell<Option<ProjectId>>,
+    // Avoids repeating full-table json_extract GROUP BY scans across idle
+    // frontend polls while staying exact on every write.
+    pub(crate) detail_revisions_cache: RefCell<Option<DetailRevisionsCache>>,
 }
 
 impl SqliteStore {
@@ -257,7 +278,13 @@ impl SqliteStore {
         connection.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MILLISECONDS))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
-        let mut store = Self { connection };
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+        connection.pragma_update(None, "cache_size", -16_000_i64)?;
+        let mut store = Self {
+            connection,
+            cached_project_id: Cell::new(None),
+            detail_revisions_cache: RefCell::new(None),
+        };
         store.migrate()?;
         Ok(store)
     }
@@ -283,13 +310,11 @@ impl SqliteStore {
         entity_kind: &str,
         entity_id: &str,
     ) -> Result<Option<Value>, StoreError> {
-        let encoded: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT state_json FROM projections WHERE entity_kind = ? AND entity_id = ?",
-                params![entity_kind, entity_id],
-                |row| row.get(0),
-            )
+        let mut statement = self.connection.prepare(
+            "SELECT state_json FROM projections WHERE entity_kind = ? AND entity_id = ?",
+        )?;
+        let encoded: Option<String> = statement
+            .query_row(params![entity_kind, entity_id], |row| row.get(0))
             .optional()?;
         encoded
             .map(|value| serde_json::from_str(&value).map_err(StoreError::from))
@@ -314,18 +339,19 @@ impl SqliteStore {
     /// fresh `ProjectId` inside the same transaction that inserts the first
     /// event for a brand-new project (no cross-request race).
     pub fn project_id(&self) -> Result<Option<ProjectId>, StoreError> {
-        let encoded: Option<String> = self
+        if let Some(cached) = self.cached_project_id.get() {
+            return Ok(Some(cached));
+        }
+        let mut statement = self
             .connection
-            .query_row(
-                "SELECT envelope_json FROM events ORDER BY sequence LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
+            .prepare("SELECT envelope_json FROM events ORDER BY sequence LIMIT 1")?;
+        let encoded: Option<String> = statement.query_row([], |row| row.get(0)).optional()?;
         match encoded {
             Some(value) => {
                 let event = EventEnvelope::from_json_slice(value.as_bytes())?;
-                Ok(Some(event.project_id()))
+                let id = event.project_id();
+                self.cached_project_id.set(Some(id));
+                Ok(Some(id))
             }
             None => Ok(None),
         }

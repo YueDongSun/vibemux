@@ -106,7 +106,19 @@ pub fn render_overlay(ctx: &egui::Context, colors: &C, open: &mut bool) {
                         .map(|shortcut| (shortcut.keys_label, shortcut.description))
                         .chain(OTHER_KEYS);
                     for (keys, description) in rows {
-                        ui.label(RichText::new(keys).monospace().color(colors.accent_text));
+                        egui::Frame::new()
+                            .fill(colors.surf)
+                            .stroke(egui::Stroke::new(1.0, colors.border))
+                            .corner_radius(super::design::PILL_RADIUS)
+                            .inner_margin(egui::Margin::symmetric(9, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(keys)
+                                        .size(12.0)
+                                        .monospace()
+                                        .color(colors.accent_text),
+                                );
+                            });
                         ui.label(RichText::new(description).color(colors.txt));
                         ui.end_row();
                     }

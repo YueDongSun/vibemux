@@ -1,6 +1,10 @@
-//! Shared visual primitives for the conversation workspace.
-use super::C;
-use egui::{self, Color32, Painter, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, vec2};
+//! Shared visual primitives, refined vector iconography, and the VibeMux brand
+//! mark for the conversation workspace.
+use super::{C, mix};
+use egui::{
+    self, Color32, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui,
+    epaint::PathShape, vec2,
+};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -15,31 +19,48 @@ pub enum Icon {
     Close,
     Pulse,
     Folder,
+    Search,
+    Check,
 }
 
 pub fn icon(ui: &mut Ui, kind: Icon, color: Color32, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    let rect = rect.shrink(2.0);
-    let painter = ui.painter();
-    let stroke = Stroke::new(1.5, color);
-    let position = |x: f32, y: f32| {
+    paint_icon(ui.painter(), rect.shrink(size * 0.11), kind, color);
+}
+
+fn paint_icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32) {
+    let stroke_w = (rect.width() * 0.11).clamp(1.35, 2.0);
+    let stroke = Stroke::new(stroke_w, color);
+    let p = |x: f32, y: f32| {
         egui::pos2(
             rect.left() + rect.width() * x,
             rect.top() + rect.height() * y,
         )
     };
+    let cap = |pt: Pos2| painter.circle_filled(pt, stroke_w * 0.5, color);
+
     match kind {
         Icon::Chat => {
-            painter.rect_stroke(rect, 3, stroke, egui::StrokeKind::Inside);
-            painter.line_segment([position(0.22, 0.35), position(0.78, 0.35)], stroke);
-            painter.line_segment([position(0.22, 0.62), position(0.6, 0.62)], stroke);
+            // Rounded speech bubble with a clean lower-left pointer and message lines.
+            let body = Rect::from_min_max(p(0.06, 0.10), p(0.94, 0.78));
+            painter.rect_stroke(body, 3.5, stroke, egui::StrokeKind::Middle);
+            painter.add(Shape::Path(PathShape::line(
+                vec![p(0.22, 0.78), p(0.14, 0.94), p(0.40, 0.78)],
+                stroke,
+            )));
+            painter.line_segment([p(0.26, 0.36), p(0.74, 0.36)], stroke);
+            painter.line_segment([p(0.26, 0.55), p(0.58, 0.55)], stroke);
+            for pt in [p(0.26, 0.36), p(0.74, 0.36), p(0.26, 0.55), p(0.58, 0.55)] {
+                cap(pt);
+            }
         }
         Icon::Grid => {
-            for x in [0.0, 0.58] {
-                for y in [0.0, 0.58] {
+            let tile = rect.size() * 0.39;
+            for x in [0.06, 0.55] {
+                for y in [0.06, 0.55] {
                     painter.rect_stroke(
-                        egui::Rect::from_min_size(position(x, y), rect.size() * 0.4),
-                        2,
+                        Rect::from_min_size(p(x, y), tile),
+                        2.5,
                         stroke,
                         egui::StrokeKind::Inside,
                     );
@@ -47,66 +68,175 @@ pub fn icon(ui: &mut Ui, kind: Icon, color: Color32, size: f32) {
             }
         }
         Icon::Folder => {
-            // A folder: a tab on the top left over a rounded body.
-            let body = egui::Rect::from_min_max(position(0.08, 0.32), position(0.92, 0.86));
-            painter.rect_stroke(body, 2, stroke, egui::StrokeKind::Inside);
-            painter.line_segment([position(0.08, 0.32), position(0.08, 0.18)], stroke);
-            painter.line_segment([position(0.08, 0.18), position(0.4, 0.18)], stroke);
-            painter.line_segment([position(0.4, 0.18), position(0.5, 0.32)], stroke);
+            // Continuous rounded-corner folder silhouette with angled tab.
+            let outline = vec![
+                p(0.08, 0.24),
+                p(0.08, 0.84),
+                p(0.92, 0.84),
+                p(0.92, 0.31),
+                p(0.49, 0.31),
+                p(0.40, 0.17),
+                p(0.13, 0.17),
+            ];
+            painter.add(Shape::Path(PathShape::closed_line(outline, stroke)));
         }
         Icon::Arrow => {
-            painter.line_segment([position(0.15, 0.85), position(0.85, 0.15)], stroke);
-            painter.line_segment([position(0.4, 0.15), position(0.85, 0.15)], stroke);
-            painter.line_segment([position(0.85, 0.15), position(0.85, 0.6)], stroke);
+            let tip = p(0.84, 0.16);
+            let tail = p(0.18, 0.82);
+            painter.line_segment([tail, tip], stroke);
+            painter.add(Shape::Path(PathShape::line(
+                vec![p(0.42, 0.16), tip, p(0.84, 0.58)],
+                stroke,
+            )));
+            cap(tail);
+            cap(p(0.42, 0.16));
+            cap(p(0.84, 0.58));
         }
         Icon::Settings => {
-            painter.circle_stroke(rect.center(), rect.width() * 0.38, stroke);
-            painter.circle_stroke(rect.center(), rect.width() * 0.12, stroke);
-        }
-        Icon::Refresh => {
-            painter.circle_stroke(rect.center(), rect.width() * 0.36, stroke);
-            painter.line_segment([position(0.72, 0.05), position(0.86, 0.18)], stroke);
-            painter.line_segment([position(0.86, 0.18), position(0.66, 0.26)], stroke);
-        }
-        Icon::Plus => {
-            painter.line_segment([position(0.5, 0.15), position(0.5, 0.85)], stroke);
-            painter.line_segment([position(0.15, 0.5), position(0.85, 0.5)], stroke);
-        }
-        Icon::SidebarToggle => {
-            painter.rect_stroke(rect, 3, stroke, egui::StrokeKind::Inside);
-            painter.line_segment([position(0.38, 0.0), position(0.38, 1.0)], stroke);
-        }
-        Icon::Send => {
-            painter.line_segment([position(0.5, 0.85), position(0.5, 0.18)], stroke);
-            painter.line_segment([position(0.22, 0.45), position(0.5, 0.18)], stroke);
-            painter.line_segment([position(0.5, 0.18), position(0.78, 0.45)], stroke);
-        }
-        Icon::Close => {
-            painter.line_segment([position(0.2, 0.2), position(0.8, 0.8)], stroke);
-            painter.line_segment([position(0.8, 0.2), position(0.2, 0.8)], stroke);
-        }
-        Icon::Pulse => {
-            // A health trace: flat, one excursion, flat. Reads as "vitals" at
-            // 18 px without borrowing another product's mark.
-            let points = [
-                (0.06, 0.62),
-                (0.32, 0.62),
-                (0.44, 0.26),
-                (0.58, 0.80),
-                (0.70, 0.62),
-                (0.94, 0.62),
-            ];
-            for pair in points.windows(2) {
-                painter.line_segment(
-                    [
-                        position(pair[0].0, pair[0].1),
-                        position(pair[1].0, pair[1].1),
-                    ],
-                    stroke,
-                );
+            // Precision 8-tooth gear around a clean center hub.
+            let center = rect.center();
+            let outer_r = rect.width() * 0.44;
+            let ring_r = rect.width() * 0.31;
+            let hub_r = rect.width() * 0.14;
+            painter.circle_stroke(center, ring_r, stroke);
+            painter.circle_stroke(center, hub_r, stroke);
+            for index in 0..8 {
+                let angle = index as f32 * std::f32::consts::FRAC_PI_4;
+                let dir = vec2(angle.cos(), angle.sin());
+                let inner = center + dir * (ring_r * 0.98);
+                let outer = center + dir * outer_r;
+                painter.line_segment([inner, outer], Stroke::new(stroke_w * 1.25, color));
+                painter.circle_filled(outer, stroke_w * 0.55, color);
             }
         }
+        Icon::Refresh => {
+            // True 280-degree circular arc with an optically aligned arrowhead.
+            let center = rect.center();
+            let radius = rect.width() * 0.38;
+            let start = -std::f32::consts::FRAC_PI_4;
+            let sweep = std::f32::consts::TAU * 0.78;
+            let steps = 16usize;
+            let arc: Vec<Pos2> = (0..=steps)
+                .map(|step| {
+                    let angle = start + sweep * (step as f32 / steps as f32);
+                    center + vec2(angle.cos(), angle.sin()) * radius
+                })
+                .collect();
+            let tip = arc[0];
+            painter.add(Shape::Path(PathShape::line(arc, stroke)));
+            painter.add(Shape::Path(PathShape::line(
+                vec![
+                    tip + vec2(-rect.width() * 0.22, 0.0),
+                    tip,
+                    tip + vec2(0.0, -rect.height() * 0.22),
+                ],
+                stroke,
+            )));
+        }
+        Icon::Plus => {
+            let pts = [p(0.5, 0.15), p(0.5, 0.85), p(0.15, 0.5), p(0.85, 0.5)];
+            painter.line_segment([pts[0], pts[1]], stroke);
+            painter.line_segment([pts[2], pts[3]], stroke);
+            for pt in pts {
+                cap(pt);
+            }
+        }
+        Icon::SidebarToggle => {
+            let frame = Rect::from_min_max(p(0.06, 0.12), p(0.94, 0.88));
+            painter.rect_stroke(frame, 3.0, stroke, egui::StrokeKind::Inside);
+            painter.line_segment([p(0.36, 0.14), p(0.36, 0.86)], stroke);
+            let thin = Stroke::new((stroke_w * 0.8).max(1.1), color);
+            painter.line_segment([p(0.15, 0.34), p(0.27, 0.34)], thin);
+            painter.line_segment([p(0.15, 0.52), p(0.25, 0.52)], thin);
+        }
+        Icon::Send => {
+            let tip = p(0.5, 0.16);
+            let tail = p(0.5, 0.84);
+            painter.line_segment([tail, tip], stroke);
+            painter.add(Shape::Path(PathShape::line(
+                vec![p(0.22, 0.44), tip, p(0.78, 0.44)],
+                stroke,
+            )));
+            cap(tail);
+            cap(p(0.22, 0.44));
+            cap(p(0.78, 0.44));
+        }
+        Icon::Close => {
+            let pts = [p(0.20, 0.20), p(0.80, 0.80), p(0.80, 0.20), p(0.20, 0.80)];
+            painter.line_segment([pts[0], pts[1]], stroke);
+            painter.line_segment([pts[2], pts[3]], stroke);
+            for pt in pts {
+                cap(pt);
+            }
+        }
+        Icon::Pulse => {
+            let points = vec![
+                p(0.05, 0.58),
+                p(0.28, 0.58),
+                p(0.41, 0.20),
+                p(0.57, 0.82),
+                p(0.71, 0.46),
+                p(0.79, 0.58),
+                p(0.95, 0.58),
+            ];
+            painter.add(Shape::Path(PathShape::line(points.clone(), stroke)));
+            cap(points[0]);
+            cap(*points.last().unwrap_or(&points[0]));
+        }
+        Icon::Search => {
+            let lens = p(0.43, 0.43);
+            let radius = rect.width() * 0.29;
+            painter.circle_stroke(lens, radius, stroke);
+            let handle_start = lens + vec2(radius * 0.72, radius * 0.72);
+            let handle_end = p(0.88, 0.88);
+            painter.line_segment([handle_start, handle_end], stroke);
+            cap(handle_end);
+        }
+        Icon::Check => {
+            let pts = vec![p(0.16, 0.54), p(0.40, 0.78), p(0.86, 0.24)];
+            painter.add(Shape::Path(PathShape::line(pts.clone(), stroke)));
+            cap(pts[0]);
+            cap(pts[2]);
+        }
     }
+}
+
+/// Paints the unified VibeMux dual-lane converging "V" badge inside `rect`.
+/// Matches `crates/vibemux_web/web/public/vibemux_icon.svg` and
+/// `crates/vibemux_desktop/icon.rs`.
+pub fn paint_brand_mark(painter: &Painter, rect: Rect, c: &C) {
+    let radius = (rect.width() * 0.25).round().clamp(3.0, 12.0);
+    painter.rect_filled(rect, radius, c.accent);
+    let p = |x: f32, y: f32| {
+        egui::pos2(
+            rect.left() + rect.width() * (x / 64.0),
+            rect.top() + rect.height() * (y / 64.0),
+        )
+    };
+    let ink = if c.light {
+        Color32::from_rgb(0x18, 0x17, 0x15)
+    } else {
+        c.bg
+    };
+    let ivory = Color32::from_rgb(0xFA, 0xF9, 0xF5);
+    let outer_left = vec![p(11.5, 16.0), p(20.5, 16.0), p(32.0, 39.5), p(28.6, 50.0)];
+    let outer_right = vec![p(43.5, 16.0), p(52.5, 16.0), p(35.4, 50.0), p(32.0, 39.5)];
+    let apex = vec![p(32.0, 39.5), p(35.4, 50.0), p(28.6, 50.0)];
+    for poly in [outer_left, outer_right, apex] {
+        painter.add(Shape::convex_polygon(poly, ink, Stroke::NONE));
+    }
+    let inner_left = vec![p(23.5, 16.0), p(29.4, 16.0), p(32.0, 21.8), p(29.8, 29.2)];
+    let inner_right = vec![p(34.6, 16.0), p(40.5, 16.0), p(34.2, 29.2), p(32.0, 21.8)];
+    let inner_apex = vec![p(32.0, 21.8), p(34.2, 29.2), p(29.8, 29.2)];
+    for poly in [inner_left, inner_right, inner_apex] {
+        painter.add(Shape::convex_polygon(poly, ivory, Stroke::NONE));
+    }
+}
+
+pub fn brand_mark(ui: &mut Ui, c: &C, size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    paint_brand_mark(ui.painter(), rect, c);
+    response
 }
 
 // The shared Claude-style radius scale, applied to every theme.
@@ -188,18 +318,40 @@ pub fn paint_focus_ring(ui: &Ui, response: &Response, radius: u8, c: &C) {
 
 /// A square icon button with a tooltip and an explicit, stable `id`.
 pub fn icon_button(ui: &mut Ui, c: &C, kind: Icon, tooltip: &str, id: egui::Id) -> Response {
+    icon_button_active(ui, c, kind, tooltip, id, false)
+}
+
+/// A square icon button that visually highlights when `active` is true.
+pub fn icon_button_active(
+    ui: &mut Ui,
+    c: &C,
+    kind: Icon,
+    tooltip: &str,
+    id: egui::Id,
+    active: bool,
+) -> Response {
     let (_, rect) = ui.allocate_space(vec2(ICON_BUTTON_SIZE, ICON_BUTTON_SIZE));
     let response = ui.interact(rect, id, Sense::click());
-    if response.hovered() || response.has_focus() {
+    if active {
+        ui.painter().rect_filled(rect, BUTTON_RADIUS, c.accent_bg);
+        ui.painter().rect_stroke(
+            rect,
+            BUTTON_RADIUS,
+            Stroke::new(1.0, mix(&c.border, &c.accent, 0.45)),
+            egui::StrokeKind::Inside,
+        );
+    } else if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, BUTTON_RADIUS, c.raised);
     }
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
-    icon(
-        &mut child,
-        kind,
-        if response.hovered() { c.txt } else { c.muted },
-        18.0,
-    );
+    let glyph_color = if active {
+        c.accent_text
+    } else if response.hovered() {
+        c.txt
+    } else {
+        c.muted
+    };
+    icon(&mut child, kind, glyph_color, 18.0);
     paint_focus_ring(ui, &response, BUTTON_RADIUS, c);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
     response.on_hover_text(tooltip)
@@ -235,6 +387,13 @@ pub fn nav_row(ui: &mut Ui, c: &C, label: &str, kind: Icon, selected: bool) -> b
             BUTTON_RADIUS,
             if selected { c.accent_bg } else { c.raised },
         );
+    }
+    if selected {
+        let bar = Rect::from_min_size(
+            egui::pos2(rect.left() + 2.0, rect.top() + 8.0),
+            vec2(3.0, rect.height() - 16.0),
+        );
+        ui.painter().rect_filled(bar, 2.0, c.accent);
     }
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -287,6 +446,21 @@ pub fn action_button(ui: &mut Ui, c: &C, label: &str, enabled: bool) -> Response
     response
 }
 
+/// A clearly marked danger confirmation button (e.g. "Discard").
+pub fn danger_button(ui: &mut Ui, c: &C, label: &str) -> Response {
+    let fill = mix(&c.bg, &c.danger, 0.16);
+    let stroke = mix(&c.border, &c.danger, 0.55);
+    let response = ui.add(
+        egui::Button::new(RichText::new(label).size(13.0).color(c.danger))
+            .fill(fill)
+            .stroke(Stroke::new(1.0, stroke))
+            .corner_radius(BUTTON_RADIUS)
+            .min_size(vec2(0.0, ACTION_BUTTON_HEIGHT)),
+    );
+    paint_focus_ring(ui, &response, BUTTON_RADIUS, c);
+    response
+}
+
 /// The one accent-filled action on a card, such as "Start VibeMux".
 pub fn accent_button(ui: &mut Ui, c: &C, label: &str) -> Response {
     let text_color = if c.light { Color32::WHITE } else { c.bg };
@@ -300,18 +474,29 @@ pub fn accent_button(ui: &mut Ui, c: &C, label: &str) -> Response {
     response
 }
 
+/// Semantic pill badge with a subtle status tint and dot, harmonized with
+/// `vibemux_web`'s `.state_pill`.
 pub fn status(ui: &mut Ui, c: &C, state: &str) {
     let color = state_color(c, state);
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 3.0, color);
-        ui.label(
-            RichText::new(state_text(state))
-                .size(12.0)
-                .color(state_text_color(c, state)),
-        );
-    });
+    let fill = mix(&c.surf, &color, 0.14);
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(PILL_RADIUS)
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (rect, _) = ui.allocate_exact_size(vec2(6.5, 6.5), Sense::hover());
+                ui.painter().circle_filled(rect.center(), 3.0, color);
+                ui.label(
+                    RichText::new(state_text(state))
+                        .size(11.5)
+                        .color(state_text_color(c, state)),
+                );
+            });
+        });
 }
+
 pub fn state_color(c: &C, state: &str) -> Color32 {
     match state {
         "done" | "succeeded" => c.ok,

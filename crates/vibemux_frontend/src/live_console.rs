@@ -20,7 +20,7 @@ use crate::{
         DaemonView, Workspace,
         daemon_feed::{DaemonFeed, FeedRequest},
     },
-    gui::ConsoleData,
+    gui::{ConsoleData, EguiNotifier},
     workspace_inventory,
 };
 
@@ -49,6 +49,13 @@ impl ConsoleBridge {
         *self = Self::default();
     }
 
+    /// Triggers an immediate daemon feed refresh when the Console feed is live.
+    pub(crate) fn request_refresh(&mut self) {
+        if let Some(feed) = self.feed.as_ref() {
+            let _ = feed.request(FeedRequest::Refresh);
+        }
+    }
+
     /// One frame. Returns a fresh view model when a re-probe finished.
     pub(crate) fn tick(
         &mut self,
@@ -57,7 +64,7 @@ impl ConsoleBridge {
         console_open: bool,
         context: &egui::Context,
     ) -> Option<ViewModel> {
-        self.follow_feed(data, folder, console_open);
+        self.follow_feed(data, folder, console_open, context);
         if let Some(feed) = self.feed.as_mut() {
             if let Some(view) = feed.latest() {
                 data.daemon = Some(view);
@@ -86,7 +93,13 @@ impl ConsoleBridge {
     }
 
     /// Runs the feed only while the Console is open, for the active folder.
-    fn follow_feed(&mut self, data: &mut ConsoleData, folder: Option<&Path>, console_open: bool) {
+    fn follow_feed(
+        &mut self,
+        data: &mut ConsoleData,
+        folder: Option<&Path>,
+        console_open: bool,
+        context: &egui::Context,
+    ) {
         let wanted = folder.filter(|_| console_open);
         if wanted == self.feed_folder.as_deref() {
             return;
@@ -97,7 +110,7 @@ impl ConsoleBridge {
         let Some(folder) = wanted else {
             return;
         };
-        match DaemonFeed::start(folder) {
+        match DaemonFeed::start_with_notifier(folder, Arc::new(EguiNotifier(context.clone()))) {
             Ok(feed) => self.feed = Some(feed),
             Err(_) => data.daemon = Some(Arc::new(DaemonView::not_running(FEED_UNAVAILABLE))),
         }
