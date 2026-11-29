@@ -1,8 +1,9 @@
 //! The window icon.
 //!
-//! Renders the unified VibeMux mark: a warm terracotta gradient rounded
-//! squircle with a subtle bevel rim and dual converging multiplexer lanes
-//! forming a crisp "V", matching `crates/vibemux_web/web/public/vibemux_icon.svg`.
+//! Renders the refined VibeMux mark: a warm obsidian squircle with a subtle
+//! terracotta ambient glow, SDF glass bevel rim, sculpted rounded-cap
+//! terracotta outer "V", warm ivory inner converging chevron, and amber
+//! focal node — matching `crates/vibemux_web/web/public/vibemux_icon.svg`.
 //! Produces a 256x256 PNG and a multi-resolution ICO (16, 32, 48, 64, 256)
 //! deterministically with zero external image library dependencies.
 
@@ -12,35 +13,7 @@ use std::path::Path;
 
 const PNG_SIZE: usize = 256;
 const ICO_SIZES: [usize; 5] = [16, 32, 48, 64, 256];
-const SUPERSAMPLE: usize = 4;
-
-const BG_TOP: [f64; 3] = [223.0, 123.0, 87.0]; // #DF7B57
-const BG_MID: [f64; 3] = [201.0, 100.0, 66.0]; // #C96442
-const BG_BOT: [f64; 3] = [168.0, 76.0, 46.0]; // #A84C2E
-const INK: [f64; 3] = [24.0, 23.0, 21.0]; // #181715
-const IVORY: [f64; 3] = [250.0, 249.0, 245.0]; // #FAF9F5
-
-/// Outer V polygon in the SVG's 64x64 coordinate system.
-const OUTER_V: [(f64, f64); 7] = [
-    (11.5, 16.0),
-    (20.5, 16.0),
-    (32.0, 39.5),
-    (43.5, 16.0),
-    (52.5, 16.0),
-    (35.4, 50.0),
-    (28.6, 50.0),
-];
-
-/// Inner multiplexed harmonic chevron in the SVG's 64x64 coordinate system.
-const INNER_V: [(f64, f64); 7] = [
-    (23.5, 16.0),
-    (29.4, 16.0),
-    (32.0, 21.8),
-    (34.6, 16.0),
-    (40.5, 16.0),
-    (34.2, 29.2),
-    (29.8, 29.2),
-];
+const SUPERSAMPLE: usize = 2;
 
 /// Writes `icon.png` (256x256) and `icon.ico` (16/32/48/64/256) into `directory`.
 pub fn write_icons(directory: &Path) -> io::Result<()> {
@@ -51,77 +24,17 @@ pub fn write_icons(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn render(size: usize) -> Vec<[u8; 4]> {
-    let scale = size as f64 / 64.0;
-    let samples = (SUPERSAMPLE * SUPERSAMPLE) as f64;
-    let mut pixels = Vec::with_capacity(size * size);
-    for py in 0..size {
-        for px in 0..size {
-            let mut r_sum = 0.0;
-            let mut g_sum = 0.0;
-            let mut b_sum = 0.0;
-            let mut hits = 0usize;
-            for sy in 0..SUPERSAMPLE {
-                for sx in 0..SUPERSAMPLE {
-                    let x = (px as f64 + (sx as f64 + 0.5) / SUPERSAMPLE as f64) / scale;
-                    let y = (py as f64 + (sy as f64 + 0.5) / SUPERSAMPLE as f64) / scale;
-                    if !inside_rounded_square(x, y, 64.0, 16.0) {
-                        continue;
-                    }
-                    hits += 1;
-                    let color = sample_color(x, y);
-                    r_sum += color[0];
-                    g_sum += color[1];
-                    b_sum += color[2];
-                }
-            }
-            if hits == 0 {
-                pixels.push([0, 0, 0, 0]);
-                continue;
-            }
-            let denom = hits as f64;
-            pixels.push([
-                round(r_sum / denom),
-                round(g_sum / denom),
-                round(b_sum / denom),
-                round(denom / samples * 255.0),
-            ]);
-        }
-    }
-    pixels
+fn clamp01(v: f64) -> f64 {
+    v.clamp(0.0, 1.0)
 }
 
-fn sample_color(x: f64, y: f64) -> [f64; 3] {
-    if inside_polygon(x, y, &OUTER_V) {
-        return INK;
-    }
-    if inside_polygon(x, y, &INNER_V) {
-        return IVORY;
-    }
-    // Directional terracotta gradient from (8, 4) to (56, 60).
-    let t = (((x - 8.0) * 48.0 + (y - 4.0) * 56.0) / (48.0 * 48.0 + 56.0 * 56.0)).clamp(0.0, 1.0);
-    let mut base = if t < 0.52 {
-        lerp_rgb(BG_TOP, BG_MID, t / 0.52)
-    } else {
-        lerp_rgb(BG_MID, BG_BOT, (t - 0.52) / 0.48)
-    };
-    // Subtle inner bevel rim (1.5 px stroke inset by 1 px in 64x64 space).
-    let in_outer_rim = inside_rounded_square(x - 0.25, y - 0.25, 63.5, 15.75);
-    let in_inner_rim = inside_rounded_square(x - 1.75, y - 1.75, 60.5, 14.25);
-    if in_outer_rim && !in_inner_rim {
-        let rim_t = ((y - 1.0) / 62.0).clamp(0.0, 1.0);
-        if rim_t < 0.5 {
-            let alpha = 0.26 * (1.0 - rim_t * 2.0);
-            base = lerp_rgb(base, [255.0, 255.0, 255.0], alpha);
-        } else {
-            let alpha = 0.16 * ((rim_t - 0.5) * 2.0);
-            base = lerp_rgb(base, INK, alpha);
-        }
-    }
-    base
+fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = clamp01((x - edge0) / (edge1 - edge0));
+    t * t * (3.0 - 2.0 * t)
 }
 
-fn lerp_rgb(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    let t = clamp01(t);
     [
         a[0] + (b[0] - a[0]) * t,
         a[1] + (b[1] - a[1]) * t,
@@ -129,30 +42,152 @@ fn lerp_rgb(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     ]
 }
 
-fn inside_rounded_square(x: f64, y: f64, size: f64, radius: f64) -> bool {
-    if x < 0.0 || y < 0.0 || x > size || y > size {
-        return false;
-    }
-    let cx = x.clamp(radius, size - radius);
-    let cy = y.clamp(radius, size - radius);
-    let dx = x - cx;
-    let dy = y - cy;
-    dx * dx + dy * dy <= radius * radius
+fn sd_rounded_box(px: f64, py: f64, cx: f64, cy: f64, hx: f64, hy: f64, r: f64) -> f64 {
+    let qx = (px - cx).abs() - hx + r;
+    let qy = (py - cy).abs() - hy + r;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
 }
 
-fn inside_polygon(x: f64, y: f64, vertices: &[(f64, f64)]) -> bool {
-    let mut inside = false;
-    for index in 0..vertices.len() {
-        let (x1, y1) = vertices[index];
-        let (x2, y2) = vertices[(index + 1) % vertices.len()];
-        if (y1 > y) != (y2 > y) {
-            let crossing = (x2 - x1) * (y - y1) / (y2 - y1) + x1;
-            if x < crossing {
-                inside = !inside;
+fn sd_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let (pax, pay, bax, bay) = (px - ax, py - ay, bx - ax, by - ay);
+    let h = clamp01((pax * bax + pay * bay) / (bax * bax + bay * bay));
+    (pax - bax * h).hypot(pay - bay * h)
+}
+
+fn render(size: usize) -> Vec<[u8; 4]> {
+    let scale = 64.0 / size as f64;
+    let ss = if size <= 32 { 4 } else { SUPERSAMPLE };
+    let n = (ss * ss) as f64;
+    let mut pixels = Vec::with_capacity(size * size);
+    for py in 0..size {
+        for px in 0..size {
+            let mut sum = [0.0f64; 3];
+            let mut a_sum = 0.0f64;
+            for sy in 0..ss {
+                for sx in 0..ss {
+                    let x = (px as f64 + (sx as f64 + 0.5) / ss as f64) * scale;
+                    let y = (py as f64 + (sy as f64 + 0.5) / ss as f64) * scale;
+                    let (rgb, alpha) = sample_pixel(x, y);
+                    if alpha <= 0.0 {
+                        continue;
+                    }
+                    sum[0] += rgb[0] * alpha;
+                    sum[1] += rgb[1] * alpha;
+                    sum[2] += rgb[2] * alpha;
+                    a_sum += alpha;
+                }
+            }
+            let a = a_sum / n;
+            if a <= 1e-4 {
+                pixels.push([0, 0, 0, 0]);
+            } else {
+                pixels.push([
+                    round(sum[0] / a_sum),
+                    round(sum[1] / a_sum),
+                    round(sum[2] / a_sum),
+                    round(a * 255.0),
+                ]);
             }
         }
     }
-    inside
+    pixels
+}
+
+fn sample_pixel(x: f64, y: f64) -> ([f64; 3], f64) {
+    let d_box = sd_rounded_box(x, y, 32.0, 32.0, 32.0, 32.0, 15.5);
+    if d_box > 0.6 {
+        return ([0.0; 3], 0.0);
+    }
+    let cov = 1.0 - smoothstep(-0.45, 0.45, d_box);
+
+    let t_bg = clamp01(((x - 6.0) * 0.45 + (y - 4.0) * 0.85) / 68.0);
+    let mut rgb = lerp3([47.0, 44.0, 40.0], [21.0, 19.5, 18.0], t_bg);
+
+    let dist_glow = ((x - 32.0) * 0.9).hypot((y - 34.0) * 1.05);
+    let glow = (-(dist_glow * dist_glow) / (2.0 * 18.5 * 18.5)).exp();
+    rgb = lerp3(rgb, [217.0, 119.0, 87.0], 0.22 * glow);
+
+    let top_wash = (-((y - 4.0) * (y - 4.0)) / (2.0 * 14.0 * 14.0)).exp();
+    rgb = lerp3(rgb, [255.0, 248.0, 240.0], 0.05 * top_wash);
+
+    let rim_mask = smoothstep(-2.0, -1.1, d_box) * (1.0 - smoothstep(-0.5, 0.1, d_box));
+    if rim_mask > 0.0 {
+        let rim_t = clamp01(y / 64.0);
+        if rim_t < 0.55 {
+            rgb = lerp3(
+                rgb,
+                [255.0, 250.0, 244.0],
+                0.20 * (1.0 - rim_t / 0.55) * rim_mask,
+            );
+        } else {
+            rgb = lerp3(
+                rgb,
+                [8.0, 7.0, 6.0],
+                0.35 * ((rim_t - 0.55) / 0.45) * rim_mask,
+            );
+        }
+    }
+
+    let d_outer_sh = sd_segment(x, y - 1.6, 14.5, 17.5, 32.0, 48.0).min(sd_segment(
+        x,
+        y - 1.6,
+        49.5,
+        17.5,
+        32.0,
+        48.0,
+    )) - 4.35;
+    rgb = lerp3(
+        rgb,
+        [8.0, 6.0, 5.0],
+        0.42 * (1.0 - smoothstep(-0.5, 3.2, d_outer_sh)),
+    );
+
+    let d_outer = sd_segment(x, y, 14.5, 17.5, 32.0, 48.0)
+        .min(sd_segment(x, y, 49.5, 17.5, 32.0, 48.0))
+        - 4.35;
+    let a_outer = 1.0 - smoothstep(-0.55, 0.55, d_outer);
+    if a_outer > 0.0 {
+        let t_v = clamp01((y - 13.0) / 39.0);
+        let mut v_col = lerp3([242.0, 152.0, 114.0], [201.0, 96.0, 62.0], t_v);
+        let hl = smoothstep(-4.4, -1.2, d_outer) * (1.0 - t_v * 0.65);
+        v_col = lerp3(v_col, [255.0, 224.0, 206.0], 0.14 * hl);
+        rgb = lerp3(rgb, v_col, a_outer);
+    }
+
+    let d_in_sh = sd_segment(x, y - 1.1, 24.4, 17.5, 32.0, 31.6).min(sd_segment(
+        x,
+        y - 1.1,
+        39.6,
+        17.5,
+        32.0,
+        31.6,
+    )) - 2.65;
+    rgb = lerp3(
+        rgb,
+        [10.0, 8.0, 7.0],
+        0.30 * (1.0 - smoothstep(-0.4, 2.2, d_in_sh)),
+    );
+
+    let d_inner = sd_segment(x, y, 24.4, 17.5, 32.0, 31.6)
+        .min(sd_segment(x, y, 39.6, 17.5, 32.0, 31.6))
+        - 2.65;
+    let a_inner = 1.0 - smoothstep(-0.55, 0.55, d_inner);
+    if a_inner > 0.0 {
+        let iv_col = lerp3(
+            [252.0, 250.0, 246.0],
+            [229.0, 224.0, 214.0],
+            clamp01((y - 14.0) / 21.0),
+        );
+        rgb = lerp3(rgb, iv_col, a_inner);
+    }
+
+    let d_node = (x - 32.0).hypot(y - 17.5) - 2.35;
+    let a_node = 1.0 - smoothstep(-0.55, 0.55, d_node);
+    if a_node > 0.0 {
+        rgb = lerp3(rgb, [242.0, 184.0, 122.0], a_node);
+    }
+
+    (rgb, cov)
 }
 
 /// Deterministic uncompressed RGBA PNG encoder (no external dependency).

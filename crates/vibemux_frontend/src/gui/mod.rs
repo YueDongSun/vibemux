@@ -129,77 +129,84 @@ pub(crate) fn cached_colors(theme: crate::theme::ThemeId) -> C {
 fn window_icon() -> eframe::egui::IconData {
     const SIZE: usize = 64;
     const SS: usize = 2;
-    const OUTER_V: [(f32, f32); 7] = [
-        (11.5, 16.0),
-        (20.5, 16.0),
-        (32.0, 39.5),
-        (43.5, 16.0),
-        (52.5, 16.0),
-        (35.4, 50.0),
-        (28.6, 50.0),
-    ];
-    const INNER_V: [(f32, f32); 7] = [
-        (23.5, 16.0),
-        (29.4, 16.0),
-        (32.0, 21.8),
-        (34.6, 16.0),
-        (40.5, 16.0),
-        (34.2, 29.2),
-        (29.8, 29.2),
-    ];
-    let inside_poly = |x: f32, y: f32, verts: &[(f32, f32)]| -> bool {
-        let mut inside = false;
-        for i in 0..verts.len() {
-            let (x1, y1) = verts[i];
-            let (x2, y2) = verts[(i + 1) % verts.len()];
-            if (y1 > y) != (y2 > y) && x < (x2 - x1) * (y - y1) / (y2 - y1) + x1 {
-                inside = !inside;
-            }
-        }
-        inside
+    let clamp01 = |v: f32| v.clamp(0.0, 1.0);
+    let smooth = |e0: f32, e1: f32, x: f32| {
+        let t = clamp01((x - e0) / (e1 - e0));
+        t * t * (3.0 - 2.0 * t)
+    };
+    let lerp3 = |a: [f32; 3], b: [f32; 3], t: f32| {
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    };
+    let sd_seg = |px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32| {
+        let (pax, pay, bax, bay) = (px - ax, py - ay, bx - ax, by - ay);
+        let h = clamp01((pax * bax + pay * bay) / (bax * bax + bay * bay));
+        (pax - bax * h).hypot(pay - bay * h)
     };
     let mut rgba = Vec::with_capacity(SIZE * SIZE * 4);
     for py in 0..SIZE {
         for px in 0..SIZE {
             let mut sum = [0.0f32; 3];
-            let mut hits = 0u32;
+            let mut alpha_sum = 0.0f32;
             for sy in 0..SS {
                 for sx in 0..SS {
                     let x = px as f32 + (sx as f32 + 0.5) / SS as f32;
                     let y = py as f32 + (sy as f32 + 0.5) / SS as f32;
-                    let cx = x.clamp(16.0, 48.0);
-                    let cy = y.clamp(16.0, 48.0);
-                    if (x - cx).powi(2) + (y - cy).powi(2) > 256.0 {
+                    let qx = (x - 32.0).abs() - 16.5;
+                    let qy = (y - 32.0).abs() - 16.5;
+                    let d_box = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - 15.5;
+                    let cov = 1.0 - smooth(-0.45, 0.45, d_box);
+                    if cov <= 0.001 {
                         continue;
                     }
-                    hits += 1;
-                    let rgb = if inside_poly(x, y, &OUTER_V) {
-                        [24.0, 23.0, 21.0]
-                    } else if inside_poly(x, y, &INNER_V) {
-                        [250.0, 249.0, 245.0]
-                    } else {
-                        let t = (((x - 8.0) * 48.0 + (y - 4.0) * 56.0) / 5440.0).clamp(0.0, 1.0);
-                        [
-                            223.0 + (168.0 - 223.0) * t,
-                            123.0 + (76.0 - 123.0) * t,
-                            87.0 + (46.0 - 87.0) * t,
-                        ]
-                    };
-                    for ch in 0..3 {
-                        sum[ch] += rgb[ch];
+                    let t_bg = clamp01(((x - 6.0) * 0.45 + (y - 4.0) * 0.85) / 68.0);
+                    let mut rgb = lerp3([47.0, 44.0, 40.0], [21.0, 19.5, 18.0], t_bg);
+                    let glow = (-(((x - 32.0) * 0.9).powi(2) + ((y - 34.0) * 1.05).powi(2))
+                        / (2.0 * 18.5 * 18.5))
+                        .exp();
+                    rgb = lerp3(rgb, [217.0, 119.0, 87.0], 0.22 * glow);
+                    let d_outer = sd_seg(x, y, 14.5, 17.5, 32.0, 48.0)
+                        .min(sd_seg(x, y, 49.5, 17.5, 32.0, 48.0))
+                        - 4.35;
+                    let a_outer = 1.0 - smooth(-0.55, 0.55, d_outer);
+                    if a_outer > 0.0 {
+                        let v_col = lerp3(
+                            [242.0, 152.0, 114.0],
+                            [201.0, 96.0, 62.0],
+                            clamp01((y - 13.0) / 39.0),
+                        );
+                        rgb = lerp3(rgb, v_col, a_outer);
                     }
+                    let d_inner = sd_seg(x, y, 24.4, 17.5, 32.0, 31.6)
+                        .min(sd_seg(x, y, 39.6, 17.5, 32.0, 31.6))
+                        - 2.65;
+                    let a_inner = 1.0 - smooth(-0.55, 0.55, d_inner);
+                    if a_inner > 0.0 {
+                        rgb = lerp3(rgb, [250.0, 249.0, 245.0], a_inner);
+                    }
+                    let a_node = 1.0 - smooth(-0.55, 0.55, (x - 32.0).hypot(y - 17.5) - 2.35);
+                    if a_node > 0.0 {
+                        rgb = lerp3(rgb, [242.0, 184.0, 122.0], a_node);
+                    }
+                    for ch in 0..3 {
+                        sum[ch] += rgb[ch] * cov;
+                    }
+                    alpha_sum += cov;
                 }
             }
-            if hits == 0 {
+            let n = (SS * SS) as f32;
+            let a = alpha_sum / n;
+            if a <= 1e-4 {
                 rgba.extend_from_slice(&[0, 0, 0, 0]);
             } else {
-                let d = hits as f32;
-                let a = (d / (SS * SS) as f32 * 255.0).round().clamp(0.0, 255.0) as u8;
                 rgba.extend_from_slice(&[
-                    (sum[0] / d).round().clamp(0.0, 255.0) as u8,
-                    (sum[1] / d).round().clamp(0.0, 255.0) as u8,
-                    (sum[2] / d).round().clamp(0.0, 255.0) as u8,
-                    a,
+                    (sum[0] / alpha_sum).round().clamp(0.0, 255.0) as u8,
+                    (sum[1] / alpha_sum).round().clamp(0.0, 255.0) as u8,
+                    (sum[2] / alpha_sum).round().clamp(0.0, 255.0) as u8,
+                    (a * 255.0).round().clamp(0.0, 255.0) as u8,
                 ]);
             }
         }

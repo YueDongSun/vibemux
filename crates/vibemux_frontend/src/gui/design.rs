@@ -205,32 +205,48 @@ fn paint_icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32) {
 /// Matches `crates/vibemux_web/web/public/vibemux_icon.svg` and
 /// `crates/vibemux_desktop/icon.rs`.
 pub fn paint_brand_mark(painter: &Painter, rect: Rect, c: &C) {
-    let radius = (rect.width() * 0.25).round().clamp(3.0, 12.0);
-    painter.rect_filled(rect, radius, c.accent);
-    let p = |x: f32, y: f32| {
-        egui::pos2(
-            rect.left() + rect.width() * (x / 64.0),
-            rect.top() + rect.height() * (y / 64.0),
-        )
-    };
-    let ink = if c.light {
-        Color32::from_rgb(0x18, 0x17, 0x15)
-    } else {
-        c.bg
-    };
-    let ivory = Color32::from_rgb(0xFA, 0xF9, 0xF5);
-    let outer_left = vec![p(11.5, 16.0), p(20.5, 16.0), p(32.0, 39.5), p(28.6, 50.0)];
-    let outer_right = vec![p(43.5, 16.0), p(52.5, 16.0), p(35.4, 50.0), p(32.0, 39.5)];
-    let apex = vec![p(32.0, 39.5), p(35.4, 50.0), p(28.6, 50.0)];
-    for poly in [outer_left, outer_right, apex] {
-        painter.add(Shape::convex_polygon(poly, ink, Stroke::NONE));
+    let radius = (rect.width() * 0.24).round().clamp(4.0, 12.0);
+    let canvas = Color32::from_rgb(0x21, 0x1F, 0x1D);
+    let rim = Color32::from_rgb(0x42, 0x3D, 0x38);
+    painter.rect_filled(rect, radius, canvas);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, rim),
+        egui::StrokeKind::Inside,
+    );
+    let scale = rect.width() / 64.0;
+    let p = |x: f32, y: f32| egui::pos2(rect.left() + x * scale, rect.top() + y * scale);
+    let outer_color = c.accent;
+    let inner_color = Color32::from_rgb(0xFA, 0xF9, 0xF5);
+    let node_color = Color32::from_rgb(0xF2, 0xB8, 0x7A);
+    let outer_w = (8.7 * scale).max(2.0);
+    let outer_pts = [p(14.5, 17.5), p(32.0, 48.0), p(49.5, 17.5)];
+    painter.line_segment(
+        [outer_pts[0], outer_pts[1]],
+        Stroke::new(outer_w, outer_color),
+    );
+    painter.line_segment(
+        [outer_pts[1], outer_pts[2]],
+        Stroke::new(outer_w, outer_color),
+    );
+    for pt in outer_pts {
+        painter.circle_filled(pt, outer_w * 0.5, outer_color);
     }
-    let inner_left = vec![p(23.5, 16.0), p(29.4, 16.0), p(32.0, 21.8), p(29.8, 29.2)];
-    let inner_right = vec![p(34.6, 16.0), p(40.5, 16.0), p(34.2, 29.2), p(32.0, 21.8)];
-    let inner_apex = vec![p(32.0, 21.8), p(34.2, 29.2), p(29.8, 29.2)];
-    for poly in [inner_left, inner_right, inner_apex] {
-        painter.add(Shape::convex_polygon(poly, ivory, Stroke::NONE));
+    let inner_w = (5.3 * scale).max(1.4);
+    let inner_pts = [p(24.4, 17.5), p(32.0, 31.6), p(39.6, 17.5)];
+    painter.line_segment(
+        [inner_pts[0], inner_pts[1]],
+        Stroke::new(inner_w, inner_color),
+    );
+    painter.line_segment(
+        [inner_pts[1], inner_pts[2]],
+        Stroke::new(inner_w, inner_color),
+    );
+    for pt in inner_pts {
+        painter.circle_filled(pt, inner_w * 0.5, inner_color);
     }
+    painter.circle_filled(p(32.0, 17.5), (2.4 * scale).max(1.0), node_color);
 }
 
 pub fn brand_mark(ui: &mut Ui, c: &C, size: f32) -> Response {

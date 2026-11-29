@@ -1,17 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="VibeMux">
   <defs>
-    <linearGradient id="vmx_bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#DF7B57" />
-      <stop offset="52%" stop-color="#C96442" />
-      <stop offset="100%" stop-color="#A84C2E" />
+    <linearGradient id="vmx_canvas" x1="6" y1="4" x2="58" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2F2C28" />
+      <stop offset="100%" stop-color="#151412" />
     </linearGradient>
+    <radialGradient id="vmx_glow" cx="32" cy="34" r="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D97757" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#D97757" stop-opacity="0" />
+    </radialGradient>
     <linearGradient id="vmx_rim" x1="32" y1="1" x2="32" y2="63" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
-      <stop offset="100%" stop-color="#141413" stop-opacity="0.18" />
+      <stop offset="0%" stop-color="#FFFBF5" stop-opacity="0.22" />
+      <stop offset="55%" stop-color="#FFFBF5" stop-opacity="0.02" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.35" />
+    </linearGradient>
+    <linearGradient id="vmx_outer" x1="32" y1="13" x2="32" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F29872" />
+      <stop offset="58%" stop-color="#D97757" />
+      <stop offset="100%" stop-color="#B85334" />
+    </linearGradient>
+    <linearGradient id="vmx_inner" x1="32" y1="14" x2="32" y2="35" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCFAF6" />
+      <stop offset="100%" stop-color="#E5E0D6" />
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="url(#vmx_bg)" />
-  <rect x="1" y="1" width="62" height="62" rx="15" fill="none" stroke="url(#vmx_rim)" stroke-width="1.5" />
-  <path d="M11.5 16H20.5L32 39.5L43.5 16H52.5L35.4 50H28.6L11.5 16Z" fill="#181715" />
-  <path d="M23.5 16H29.4L32 21.8L34.6 16H40.5L34.2 29.2H29.8L23.5 16Z" fill="#FAF9F5" />
+  <rect width="64" height="64" rx="15.5" fill="url(#vmx_canvas)" />
+  <rect width="64" height="64" rx="15.5" fill="url(#vmx_glow)" />
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.75" fill="none" stroke="url(#vmx_rim)" stroke-width="1.25" />
+  <path d="M14.5 17.5L32 48L49.5 17.5" fill="none" stroke="url(#vmx_outer)" stroke-width="8.7" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M24.4 17.5L32 31.6L39.6 17.5" fill="none" stroke="url(#vmx_inner)" stroke-width="5.3" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="32" cy="17.5" r="2.35" fill="#F2B87A" />
 </svg>

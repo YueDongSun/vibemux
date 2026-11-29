@@ -26,8 +26,10 @@
     fill="none"
     aria-hidden="true"
   >
-    <path d="M11.5 16H20.5L32 39.5L43.5 16H52.5L35.4 50H28.6L11.5 16Z" fill="currentColor" />
-    <path d="M23.5 16H29.4L32 21.8L34.6 16H40.5L34.2 29.2H29.8L23.5 16Z" fill="#FAF9F5" />
+    <rect width="64" height="64" rx="15.5" fill="#1F1D1B" />
+    <path d="M14.5 17.5L32 48L49.5 17.5" stroke="#E28460" stroke-width="8.7" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M24.4 17.5L32 31.6L39.6 17.5" stroke="#FAF9F5" stroke-width="5.3" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="32" cy="17.5" r="2.4" fill="#F2B87A" />
   </svg>
 {:else}
   <svg

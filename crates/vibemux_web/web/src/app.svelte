@@ -460,7 +460,7 @@
 <div class="app_shell">
   <header class="top_bar">
     <a href="/" class="brand" aria-label="VibeMux Monitor home">
-      <span class="brand_mark" aria-hidden="true"><Icon name="brand" size={26} /></span>
+      <span class="brand_mark" aria-hidden="true"><Icon name="brand" size={38} /></span>
       <span><strong>VibeMux</strong><small>Read-only monitor</small></span>
     </a>
     <div class="header_actions">
