@@ -57,7 +57,7 @@ For MCP clients, run `vibemux_mcp` from the repository root and point it at an
 existing daemon descriptor:
 
 ```text
-cargo run --locked -p vibemux_mcp --bin vibemux_mcp -- --descriptor PATH --allow_metadata_read
+cargo run --locked -p vibemux_mcp --bin vibemux_mcp -- --descriptor PATH
 ```
 
 The host provides `host_status`, `health`, `frontend_tasks`, `frontend_task` and
@@ -127,6 +127,29 @@ cargo build --release -p vibemuxd --bin vibemuxd -p vibemux_cli --bin vibemuxctl
 .\scripts\benchmark_daemon_start.ps1 -project_root C:\path\to\test_project -sample_count 20
 ```
 
+### Install the macOS apps
+
+Quit the running apps and build both from the same checkout with Python 3.12,
+the pinned Rust toolchain, Xcode Command Line Tools and the monitor's Node/npm
+toolchain:
+
+```sh
+python3.12 scripts/install_macos_apps.py
+```
+
+The installer builds the Web UI and locked release binaries, signs and verifies
+both bundles locally, and installs them in `~/Applications`. Use
+`--applications-dir` to stage a test install and `--target-dir` to reuse an
+existing build directory. Each bundle carries its own CLI, daemon, launch
+trampoline and peers. A reinstall prints the backup directory containing the
+previous pair. To roll back, quit the apps, move the current pair aside, and
+move the two backed-up apps into their original directory.
+
+**VibeMux** opens the native central console. **VibeMux WebUI** lets you choose
+a project folder, starts its daemon if needed and opens the monitor in your
+browser. For web authentication, project selection and shutdown, see
+[the WebUI launcher guide](docs/vibemux_web.md#launch-from-finder-on-macos).
+
 ## Harness dispatch (pre-alpha, ADR 029)
 
 A running daemon can send one prompt to an installed Codex or Claude CLI, capture its structured output, and record the outcome as a canonical Task/Run. Dispatch is off until you create `.vibemux/harness_dispatch.json`. The daemon reads it once at startup, so restart the daemon after editing it. Example (adjust the executable paths):
@@ -167,11 +190,15 @@ A running daemon can send one prompt to an installed Codex or Claude CLI, captur
 - The vendor starts with an empty environment plus `SYSTEMROOT`, `WINDIR`, `TEMP`, `TMP`, and the listed `environment_names` (uppercase names, at most 24, no `VIBEMUX_` prefix). Which variables a vendor CLI needs to find its login is vendor-specific. `USERPROFILE`, `APPDATA`, and `LOCALAPPDATA` were enough for the initialize handshake of the CLIs in the [Stage 7 evidence](docs/evidence/harness_dispatch_validation.md), but an initialize does not authenticate, so what a real turn needs is not yet verified.
 - Optional: a `model` on a Codex or Claude route, and a top-level `limits` object (`frame_bytes`, `capture_bytes`, `record_count`, `deadline_ms`, `shutdown_grace_ms`; defaults 128 KiB, 16 MiB, 16,384 records, 600 s, and 2 s). A vendor that exits more slowly than `shutdown_grace_ms` after its last record is killed and reported `failed`: Grok 1.0.41 takes about 2.1 s, and its probe passes with `5000`.
 
+`vibemuxctl dispatch provision` derives that file from the trusted probe cache instead of hand-editing it. It plans one route per detected harness that has an executing structured adapter (Codex via `codex_app_server`, Claude via `claude_stream_json`) and reports every other harness with a stable skip reason (`not_probed`, `not_verified`, `no_executing_protocol`, `launcher_pair_required`, `no_executable`, `executable_invalid`). Before planning a route, provisioning canonicalizes the resolved launcher: the target must be a regular file outside the project root and directly launchable, and the harness name must appear in the configured or canonical file stem. A versioned install such as `claude -> versions/2.1.326` is emitted as its launch path (which the daemon trusts), a `.js` shim that needs an interpreter is `no_executable`, and a missing, moved, project-relative, or non-regular target is `executable_invalid`. The plan prints as JSON and touches nothing unless `--write --yes` is given: routes are execution-enabled by default, so `--no-execution` plans probe-only routes instead. A write is atomic, private where the platform supports it, and idempotent; a differing existing file is refused unless `--force` is passed. The planned bytes are loaded through the daemon's own loader before the rename, so a config the daemon would reject is never written (`harness_dispatch_provision_config_rejected`), and a non-regular target is refused as `harness_dispatch_provision_unsafe_target`. It needs the probe cache (`vibemux_probe --write-cache --project-root .`) and never starts a daemon or a vendor turn.
+
 Build the launch trampoline with the daemon, refresh detection, then use `vibemuxctl dispatch`:
 
 ```powershell
 cargo build -p vibemuxd --bin vibemuxd --bin vibemux_launch_trampoline -p vibemux_cli --bin vibemuxctl -p vibemux_probe --bin vibemux_probe
 .\target\debug\vibemux_probe.exe --write-cache --project-root .
+.\target\debug\vibemuxctl.exe dispatch provision --project-root .
+.\target\debug\vibemuxctl.exe dispatch provision --write --yes --project-root .
 .\target\debug\vibemuxctl.exe daemon start --project-root .
 .\target\debug\vibemuxctl.exe harnesses --project-root .
 .\target\debug\vibemuxctl.exe dispatch catalog --project-root .
@@ -293,7 +320,7 @@ The workflow service needs `.vibemux/workflow_config.json` (schema 1; read once 
 - `verifier.suites`: argv templates that must contain `{candidate}` and `{out}` and may use `{verifier_dir}`;
 - `verifier.timeout_ms`, `heartbeat_ms`, and `candidate_limits` (`max_files`, `max_file_bytes`, `max_total_bytes`).
 
-Optional fields are `gateway` (required for `live`, with a binding for every slot's role) and `content_retention_days` (without it no prompt or bundle text is kept). `crates/vibemuxd/tests/workflow_support/mod.rs` writes a complete fixture config, request, and policy.
+Optional fields are `gateway` (required for `live`, with a binding for every slot's role), `content_retention_days` (without it no prompt or bundle text is kept), and `planning_profiles` (up to 16 entries of `{profile_id, workflow_key, mode, worker_slots, reviewer_slot, integration_suites, task_assignments, policy, max_tasks, allow_execution, template_set, fixture}`; `template_set` selects the compiler prompt set — `builtin_v1` (default) or the spec-kit-derived `sdd_v1`, see [NOTICE](NOTICE) — with a closed name set; worker slots must bind worker roles, the reviewer slot the reviewer role, the suites configured verifier suites, `task_assignments` must cover every worker slot exactly once, `policy` is the operator policy every planned request is admitted through, and `max_tasks` is 1-8). This revision admits `fixture: true` profiles only — the live model-compiler admission is not implemented. `crates/vibemuxd/tests/workflow_support/mod.rs` writes a complete fixture config, request, and policy.
 
 ```powershell
 .\target\debug\vibemuxctl.exe workflow prepare --request-file request.json --policy-file policy.json --project-root .
@@ -307,6 +334,9 @@ Optional fields are `gateway` (required for `live`, with a binding for every slo
 .\target\debug\vibemuxctl.exe prompt evaluate --candidate <candidate_id> --suite <suite_id> --project-root .
 .\target\debug\vibemuxctl.exe prompt versions --project-root .
 .\target\debug\vibemuxctl.exe prompt rollback --project-root .
+.\target\debug\vibemuxctl.exe workflow planning_profiles --project-root .
+.\target\debug\vibemuxctl.exe workflow plan_request --request-file <path|-> --project-root .
+.\target\debug\vibemuxctl.exe workflow planning_observation --query-file <path|-> --project-root .
 ```
 
 - **Request file.** It holds `request_text`, the compiled `task_specs`, the slot `assignments`, the `reviewer_slot`, and `integration_suites`. Prepare validates every TaskSpec against the exact request text and the operator policy. A rejected contract answers with content-free violation codes.
@@ -314,6 +344,9 @@ Optional fields are `gateway` (required for `live`, with a binding for every slo
 - **Other commands:**
   - `workflow cancel` and `workflow purge` (delete retained content) take a workflow ID.
   - `session attach` is refused with `workflow_native_tui_unavailable`.
+  - `workflow planning_profiles` prints the content-free catalog (schema 1). Each entry carries a `profile_digest` bound to the pinned workflow-config digest (the digest covers the whole config file, so any config edit and daemon restart invalidates previously issued digests and old observations stop matching), so a later planning observation can only match the exact config revision it was compiled against.
+  - `workflow plan_request --request-file <path|->` submits a planning request `{schema_version: 1, profile_id, profile_digest, request_id, request_text, execute}`. The daemon refuses a stale profile digest before any prepare, compiles the goal through the configured compiler route (fixture gateway only in this revision; a live model-compiler admission is not implemented), and admits the workflow through the normal prepare/start gates. The answer is the content-free planning observation — the goal text never returns. Repeating the identical request is answered read-only from the admitted record without a second compiler call, without resuming a paused workflow, and without failing after a terminal phase; a replay of a request that only prepared may still start its `prepared` workflow (an admission interrupted between prepare and start completes its intended effect). A changed goal, a different profile binding, or a prepare-only replay of a request that already executed under the same request UUID is refused. Compiled candidates that fail deterministic revalidation answer `status: rejected` with no workflow, so a lost submit stays recoverable.
+  - `workflow planning_observation --query-file <path|->` recovers the observation of an already-submitted request from its digest-bound query `{schema_version, profile_id, profile_digest, request_id, request_sha256, execute}` — no goal text. An unknown request answers `not_observed`; a disagreeing content digest, a different profile's binding, or a prepare-only query about a request that already executed is refused. This is the lost-submit recovery path the Hub consumes.
   - Only `session inspect --prompts` prints prompt text.
   - `prompt evaluate` reads `.vibemux/prompt_suites/<suite_id>.json` and `.vibemux/prompt_candidates/<candidate_id>.json`.
   - A case counts only when its workflow finished and holds no lease. A case that stops `blocked`, or leaves a slot reserved for an attempt that never settled, ends the cycle with `optimizer_case_incomplete` before anything is selected or promoted. A repeated `prompt evaluate` resumes the unfinished case workflows.
@@ -419,11 +452,13 @@ identity checks. Watch and interact with the CLI in WezTerm; embedded terminal
 rendering and harness launch/input remain future work. See
 [terminal observation setup and protocol](docs/terminal_observer_protocol.md).
 
-Launch an existing build with `target/debug/vibemux_frontend.exe`, or use
-`cargo run -p vibemux_frontend --bin vibemux_frontend`. On Windows the GUI
-never opens a console window, in debug and release builds alike (like
-`pythonw`); a startup failure or a panic is written to `frontend_errors.log`
-next to the settings file (`%APPDATA%\vibemux\`).
+Build and launch the GUI with
+`cargo run -p vibemux_frontend --features gui --bin vibemux_frontend` (the
+`gui` feature is not part of the default build graph, so the CLI, TUI, dump,
+and dashboard binaries stay free of the egui/eframe windowing stack). On
+Windows the GUI never opens a console window, in debug and release builds alike
+(like `pythonw`); a startup failure or a panic is written to
+`frontend_errors.log` next to the settings file (`%APPDATA%\vibemux\`).
 
 The GUI observes one project folder at a time. **Open folder…** (in the
 sidebar's Folders list, the workspace menu, the collapsed rail, or Settings →
@@ -548,7 +583,7 @@ The following commands only execute launcher version checks, explicit endpoint p
 cargo run -p vibemux_probe --bin vibemux_probe
 cargo run -p vibemux_frontend --bin vibemux_frontend_dump
 cargo run -p vibemux_frontend --bin vibemux_frontend_tui
-cargo run -p vibemux_frontend --bin vibemux_frontend
+cargo run -p vibemux_frontend --features gui --bin vibemux_frontend
 ```
 
 `vibemux_probe` prints the versioned report JSON to stdout; pass `--write-cache --project-root <dir>` to additionally persist it atomically to `<dir>/.vibemux/probe_cache.json` (the trusted cache the daemon's `vibemuxctl harnesses`/`switch` surface reads; the stdout report is unchanged). `vibemux_frontend_dump` prints the ASCII snapshot and exits. `vibemux_frontend_tui` starts the interactive Ratatui debug dashboard; press `j`/`k` to select a harness, `r` to re-run the read-only probe, `t` to cycle themes, `c` to capture a snapshot, `q` / `Esc` to exit. `vibemux_frontend` opens the Supervisor Chat GUI described above. All eleven harnesses (Claude, Codex, OpenCode, Copilot, Grok, Qwen, iFlow, TRAE, CodeBuddy, Kimi, DSH) appear as TUI dashboard rows and GUI diagnostics; real PTY/ConPTY attach is not implemented and must not be treated as usable. DSH additionally has the live `vibemux_dsh_tui` session surface, which speaks DSH's own SDK protocol rather than attaching to a terminal.

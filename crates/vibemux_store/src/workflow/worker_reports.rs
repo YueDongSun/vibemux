@@ -4,6 +4,7 @@ use super::*;
 use crate::sql_integer::{from_sql_u64, to_sql_u64};
 use vibemux_workflow::worker_report::{WorkerReport, WorkerReportRecord};
 
+#[allow(dead_code)]
 pub(crate) const MIGRATION_V10: &str = r#"
 CREATE TABLE workflow_worker_reports (
     request_id TEXT PRIMARY KEY REFERENCES workflow_attempts(request_id),

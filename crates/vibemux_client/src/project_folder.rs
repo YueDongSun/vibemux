@@ -67,19 +67,53 @@ pub fn display_name(path: &Path) -> String {
 }
 
 /// The folder the GUI observes at start: the saved active project while it
-/// still exists, otherwise `fallback` (the directory the GUI started in).
+/// still exists, then the operator's default workspace (`VIBEMUX_WORKSPACE`,
+/// then `~/Documents/Codex`), then `fallback` (the directory the GUI
+/// started in).
 #[must_use]
 pub fn startup_folder(active: Option<&Path>, fallback: Option<PathBuf>) -> Option<PathBuf> {
+    let env_workspace = std::env::var_os("VIBEMUX_WORKSPACE")
+        .or_else(|| std::env::var_os("VIBEMUX_PROJECT"))
+        .map(PathBuf::from);
+    let home_dir = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let home_workspace = home_dir
+        .as_ref()
+        .map(|home| home.join("Documents").join("Codex"));
+    // Finder launches macOS `.app` bundles with cwd `/`; prefer the user's home
+    // directory over filesystem root when no explicit workspace is configured.
+    let usable_fallback = match fallback {
+        Some(path) if path == Path::new("/") => home_dir.filter(|dir| dir.is_dir()).or(Some(path)),
+        other => other,
+    };
+    startup_folder_with(active, env_workspace, home_workspace, usable_fallback)
+}
+
+/// The ordering rule, pure for tests: saved project, explicit default,
+/// conventional workspace, then the launch directory.
+#[must_use]
+pub fn startup_folder_with(
+    active: Option<&Path>,
+    env_workspace: Option<PathBuf>,
+    home_workspace: Option<PathBuf>,
+    fallback: Option<PathBuf>,
+) -> Option<PathBuf> {
     active
         .filter(|folder| folder.is_dir())
         .map(Path::to_path_buf)
+        .or(env_workspace.filter(|folder| folder.is_dir()))
+        .or(home_workspace.filter(|folder| folder.is_dir()))
         .or(fallback)
 }
 
 /// Whether this platform offers a native folder picker.
 #[must_use]
 pub const fn native_picker_available() -> bool {
-    cfg!(all(windows, feature = "folder_dialog"))
+    cfg!(all(
+        any(windows, target_os = "macos"),
+        feature = "folder_dialog"
+    ))
 }
 
 /// Shows the native folder picker, starting in `start` when given.
@@ -96,7 +130,46 @@ pub fn pick_folder_native(start: Option<&Path>) -> Option<PathBuf> {
         }
         dialog.pick_folder()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = std::process::Command::new("/usr/bin/osascript");
+        if let Some(start) = start.filter(|folder| folder.is_dir()) {
+            command
+                .args([
+                    "-e",
+                    concat!(
+                        "on run argv\n",
+                        "set targetDir to POSIX file (item 1 of argv)\n",
+                        "POSIX path of (choose folder with prompt \"Open a project folder\" default location targetDir)\n",
+                        "end run",
+                    ),
+                    "--",
+                ])
+                .arg(start);
+        } else {
+            command.args([
+                "-e",
+                "POSIX path of (choose folder with prompt \"Open a project folder\")",
+            ]);
+        }
+        let output = command.output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8(output.stdout).ok()?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let cleaned = trimmed.trim_end_matches('/');
+        let path = if cleaned.is_empty() {
+            PathBuf::from("/")
+        } else {
+            PathBuf::from(cleaned)
+        };
+        path.is_dir().then_some(path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = start;
         None
@@ -156,6 +229,49 @@ mod tests {
     }
 
     #[test]
+    fn the_default_workspace_orders_saved_env_conventional_and_fallback() {
+        let saved = tempfile::tempdir().expect("saved");
+        let env = tempfile::tempdir().expect("env");
+        let conventional = tempfile::tempdir().expect("conventional");
+        let missing = saved.path().join("missing");
+        let fallback = Some(PathBuf::from("fallback"));
+        assert_eq!(
+            startup_folder_with(
+                Some(saved.path()),
+                Some(env.path().to_path_buf()),
+                Some(conventional.path().to_path_buf()),
+                fallback.clone()
+            )
+            .as_deref(),
+            Some(saved.path())
+        );
+        assert_eq!(
+            startup_folder_with(
+                Some(&missing),
+                Some(env.path().to_path_buf()),
+                Some(conventional.path().to_path_buf()),
+                fallback.clone()
+            )
+            .as_deref(),
+            Some(env.path())
+        );
+        assert_eq!(
+            startup_folder_with(
+                None,
+                Some(missing.clone()),
+                Some(conventional.path().to_path_buf()),
+                fallback.clone()
+            )
+            .as_deref(),
+            Some(conventional.path())
+        );
+        assert_eq!(
+            startup_folder_with(None, None, None, fallback.clone()),
+            fallback
+        );
+    }
+
+    #[test]
     fn the_startup_folder_prefers_an_existing_saved_project() {
         let saved = tempfile::tempdir().expect("saved folder");
         let fallback = PathBuf::from("fallback");
@@ -164,12 +280,18 @@ mod tests {
             Some(saved.path())
         );
         let gone = saved.path().join("gone");
+        // Without default workspaces, a missing saved folder lands on the
+        // launch fallback; `startup_folder` itself also consults the real
+        // environment, which tests must not depend on.
         assert_eq!(
-            startup_folder(Some(&gone), Some(fallback.clone())),
+            startup_folder_with(Some(&gone), None, None, Some(fallback.clone())),
             Some(fallback.clone())
         );
-        assert_eq!(startup_folder(None, Some(fallback.clone())), Some(fallback));
-        assert_eq!(startup_folder(None, None), None);
+        assert_eq!(
+            startup_folder_with(None, None, None, Some(fallback.clone())),
+            Some(fallback)
+        );
+        assert_eq!(startup_folder_with(None, None, None, None), None);
     }
 
     #[test]

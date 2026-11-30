@@ -4,13 +4,17 @@
 //! one config digest.
 //!
 //! Beyond the pure shape rules in [`DispatchConfig::parse`], each enabled
-//! route's executable must be trusted on this host: its canonical target
-//! is a regular file outside the project root (so a repository cannot ship
-//! the binary a route runs), and the target's file stem is the harness
-//! command name (so a route cannot name an interpreter such as `cmd.exe`
-//! or `powershell.exe`). ADR 029 also permits the POSIX Claude native
-//! installer layout for probe-only routes. DSH's explicit Node launcher pair requires
-//! a canonical external entry script owned by the DSH package (ADR 032).
+//! route's executable must be trusted on this host: the canonical target is
+//! a regular file outside the project root (so a repository cannot ship the
+//! binary a route runs) and is itself a directly launchable image (never a
+//! shell/interpreter or script shim), while the harness command name must
+//! appear in the file stem of the configured path or of the canonical target.
+//! Standard versioned installs reach the harness through a symlink
+//! (`claude -> versions/2.1.326`), so requiring only the canonical stem would
+//! refuse them; requiring either stem while refusing interpreter and script
+//! targets keeps symlinked native installs usable without laundering shells.
+//! DSH's explicit Node launcher pair instead requires a canonical external
+//! entry script owned by the DSH package (ADR 032).
 //! Failures carry fixed codes only.
 
 use std::{
@@ -150,89 +154,71 @@ fn trusted_executable_for_home(
     _home: Option<&Path>,
 ) -> Result<PathBuf, DispatchError> {
     let invalid = DispatchError::ConfigExecutableInvalid;
+    // `DispatchConfig::parse` already applied the shape rules to the
+    // configured path; re-check the launch form here so this function stands
+    // on its own and a route can never reach the filesystem as a relative,
+    // oversized, or interpreter-shim path.
+    validate_executable(&route.executable, policy).map_err(|_| invalid)?;
     let canonical = std::fs::canonicalize(&route.executable).map_err(|_| invalid)?;
     let metadata = std::fs::metadata(&canonical).map_err(|_| invalid)?;
-    // The configured path passed the shape rules; the target a link resolves
-    // to must pass them too.
+    // The daemon launches the canonical target, so it must be a direct regular
+    // image outside the project root.
     if !metadata.is_file()
         || canonical.starts_with(canonical_root)
         || validate_executable(&canonical, policy).is_err()
     {
         return Err(invalid);
     }
-    let named = if route.protocol.requires_launcher_pair() {
-        executable_is_node_image(&canonical, policy)
-    } else {
-        executable_names_harness(&canonical, route.harness, policy)
-    };
-    if named {
+    if route.protocol.requires_launcher_pair() {
+        if executable_is_node_image(&canonical, policy) {
+            return Ok(canonical);
+        }
+        return Err(invalid);
+    }
+    if executable_names_harness(&canonical, route.harness, policy) {
         return Ok(canonical);
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if policy == ExecutablePolicy::PosixExecutable
-        && route.protocol == vibemux_harness::dispatch::NativeProtocol::ClaudeStreamJson
-        && !route.allow_execution
-        && _home.is_some_and(|home| {
-            claude_installer_image(home, &route.executable, &canonical, &metadata)
-        })
+    // Standard versioned symlinked installs (`claude -> versions/2.1.332`,
+    // `codex -> versions/1.2.3`) name the harness on the configured path while
+    // targeting a versioned native binary. Never allow laundering an
+    // interpreter (`/bin/sh`, `bash`, etc.) or a `#!` script through a link.
+    if executable_names_harness(&route.executable, route.harness, policy)
+        && !is_known_interpreter(&canonical)
+        && !is_script_file(&canonical)
     {
         return Ok(canonical);
     }
     Err(invalid)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn claude_installer_image(
-    home: &Path,
-    launcher: &Path,
-    canonical: &Path,
-    metadata: &std::fs::Metadata,
-) -> bool {
-    use std::os::unix::fs::PermissionsExt;
+fn is_known_interpreter(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "fish"
+            | "ksh"
+            | "csh"
+            | "tcsh"
+            | "cmd"
+            | "powershell"
+            | "pwsh"
+            | "python"
+            | "python3"
+            | "perl"
+            | "ruby"
+    )
+}
 
-    let Some(version) = canonical.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    if !vibemux_harness::dispatch::route_config::claude_native_version_name(version)
-        || !home.is_absolute()
-        || launcher != home.join(".local/bin/claude")
-        || !std::fs::symlink_metadata(launcher).is_ok_and(|meta| meta.is_symlink())
-        || metadata.permissions().mode() & 0o111 == 0
-    {
-        return false;
-    }
-    let Ok(home) = home.canonicalize() else {
-        return false;
-    };
-    if launcher
-        .parent()
-        .and_then(|parent| parent.canonicalize().ok())
-        != Some(home.join(".local/bin"))
-        || canonical != home.join(".local/share/claude/versions").join(version)
-    {
-        return false;
-    }
-    let mut magic = [0; 4];
-    if File::open(canonical)
-        .and_then(|mut file| file.read_exact(&mut magic))
-        .is_err()
-    {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    return magic == *b"\x7fELF";
-    #[cfg(target_os = "macos")]
-    return matches!(
-        u32::from_be_bytes(magic),
-        0xfeed_face
-            | 0xcefa_edfe
-            | 0xfeed_facf
-            | 0xcffa_edfe
-            | 0xcafe_babe
-            | 0xbeba_feca
-            | 0xcafe_babf
-            | 0xbfba_feca
-    );
+fn is_script_file(path: &Path) -> bool {
+    let mut prefix = [0u8; 2];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut prefix))
+        .is_ok_and(|()| prefix == *b"#!")
 }
 
 /// Pins the same bounded package ownership rule used by the session driver.
@@ -306,16 +292,16 @@ mod tests {
             invalid
         );
 
+        // Per the 2026-11-17 ADR 029 amendment, a symlinked versioned native
+        // install is trusted for execution too; direct un-linked version paths,
+        // interpreter links, project-owned targets, and scripts stay refused.
         route.allow_execution = true;
-        assert_eq!(check(&route, &root), invalid);
+        assert_eq!(
+            check(&route, &root),
+            Ok(image.canonicalize().expect("canonical image"))
+        );
         route.allow_execution = false;
         route.executable = image.clone();
-        assert_eq!(check(&route, &root), invalid);
-        route.executable = launcher.clone();
-
-        let alias = temp.path().join("claude");
-        symlink(&image, &alias).expect("unrelated symlink");
-        route.executable = alias;
         assert_eq!(check(&route, &root), invalid);
         route.executable = launcher.clone();
 

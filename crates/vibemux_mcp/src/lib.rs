@@ -9,6 +9,14 @@ pub mod framing;
 pub mod projection;
 pub mod protocol;
 mod reader_owner;
+#[cfg(feature = "rmcp")]
+pub mod sdk_driver;
+#[cfg(feature = "rmcp")]
+pub mod sdk_seam;
+#[cfg(feature = "rmcp")]
+pub mod sdk_session;
+#[cfg(feature = "rmcp")]
+pub mod sdk_wiring;
 pub mod session;
 pub mod supervisor;
 pub mod tools;

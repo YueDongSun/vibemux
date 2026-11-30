@@ -76,11 +76,11 @@ function fixture(overrides: Record<string, unknown> = {}) {
     const { ${Object.keys(bindings).join(', ')} } = bindings;
     ${component_js}
     return {
-      use_token, sign_out, refresh_board, select_task, make_enrollment_qr,
+      use_token, sign_out, probe_local_access, refresh_board, select_task, make_enrollment_qr,
       redeem_device_enrollment, enable_push,
       enter_token(value) { token_input = value; },
       enter_enrollment(value) { enrollment_input = value; },
-      snapshot() { return { token, token_input, tasks, selected_id, selected_task,
+      snapshot() { return { token, token_input, local_access, probing_local, tasks, selected_id, selected_task,
         selected_activity, data_freshness, detail_freshness, health, console_data,
         busy, error_message, enrollment_image, enrollment_notice, tasks_page_truncated }; },
     };
@@ -546,4 +546,49 @@ test('a pending QR request does not block the board refresh', async () => {
   qr.resolve({ qr_svg: '<svg/>', expires_in_seconds: 30 });
   await making;
   assert.match(app.snapshot().enrollment_image, /^blob:/);
+});
+
+test('same-origin local probe opens the monitor without a token and loads board data', async () => {
+  const app = fixture();
+  const opened = await app.probe_local_access();
+  assert.equal(opened, true);
+  assert.equal(app.snapshot().local_access, true);
+  assert.equal(app.snapshot().token, '');
+  assert.equal(app.snapshot().error_message, '');
+  await app.refresh_board();
+  assert.equal(app.snapshot().health.daemon.healthy, true);
+  assert.equal(app.snapshot().console_data.connection.state, 'connected');
+  await app.sign_out();
+  assert.equal(app.snapshot().local_access, false);
+  assert.equal(app.snapshot().health, null);
+});
+
+test('local probe stays on the token prompt without an error when the server requires bearer auth', async () => {
+  const app = fixture({ load_health: async () => { throw new ApiError(401); } });
+  const opened = await app.probe_local_access();
+  assert.equal(opened, false);
+  assert.equal(app.snapshot().local_access, false);
+  assert.equal(app.snapshot().probing_local, false);
+  assert.equal(app.snapshot().error_message, '');
+});
+
+test('api helpers omit Authorization when token is empty for local open-and-use mode', async () => {
+  const api_source = readFileSync(new URL('../src/api_client.ts', import.meta.url), 'utf8');
+  const api_ast = ts.createSourceFile('api.ts', api_source, ts.ScriptTarget.Latest, true);
+  const api_body = api_ast.statements.filter((node) => !ts.isImportDeclaration(node))
+    .map((node) => api_source.slice(node.getStart(api_ast), node.end)).join('\n');
+  const api_js = ts.transpile(api_body, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS });
+  const calls: Array<{ path: string; init: RequestInit }> = [];
+  const api: Record<string, (...args: any[]) => Promise<unknown>> = {};
+  new Function('exports', 'fetch', 'response_is_stale', api_js)(api, async (path: string, init: RequestInit) => {
+    calls.push({ path, init });
+    return { ok: true, status: 200, headers: new Headers(), json: async () => ({}) };
+  }, () => false);
+  await api.load_health('');
+  await api.load_console('');
+  await api.load_tasks('', null);
+  assert.equal(calls.length, 3);
+  for (const { init } of calls) {
+    assert.equal(new Headers(init.headers).has('Authorization'), false);
+  }
 });

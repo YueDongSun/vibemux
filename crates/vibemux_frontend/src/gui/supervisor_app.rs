@@ -29,7 +29,7 @@ use super::{
     C,
     ask_state::AskState,
     ask_view::{self, AskViewActions, ConfirmChoice, ConfirmState},
-    chat, composer,
+    chat, collaboration, composer,
     console::{self, ConsoleActions, ConsoleData, ConsoleSection},
     daemon_card::{self, DaemonJob},
     design, diagnostics, folders,
@@ -62,6 +62,9 @@ pub struct SupervisorApp {
     /// clone of the whole snapshot was pure allocation churn.
     snapshot: Arc<RwLock<Arc<SupervisorSnapshot>>>,
     user_config: UserConfig,
+    /// The theme picked in this session; `None` follows the OS appearance
+    /// (`Context::theme()`), which is re-evaluated every frame.
+    theme_override: Option<ThemeId>,
     ui_state: Arc<Mutex<SupervisorUiState>>,
     actions: UiActionQueue,
     /// The full-page settings replace the main area while this is set.
@@ -126,6 +129,7 @@ impl SupervisorApp {
             snapshot: Arc::new(RwLock::new(Arc::new(SupervisorSnapshot::unavailable()))),
             ui_state: Arc::new(Mutex::new(start_state(ui_state, user_config.start_page))),
             user_config,
+            theme_override: None,
             actions,
             settings_open: false,
             settings_section: settings::SettingsSection::default(),
@@ -438,6 +442,30 @@ impl SupervisorApp {
         selected
     }
 
+    /// Apply the Collaborate page's actions: store the picked view mode and
+    /// route a node click into the existing task-detail selection. The page is
+    /// a second way to reach the same read; it never creates state.
+    fn apply_collaboration_actions(
+        &mut self,
+        context: &egui::Context,
+        actions: collaboration::CollaborationActions,
+    ) {
+        if let Some(mode) = actions.view_mode {
+            collaboration::set_view_mode(context, mode);
+        }
+        let Some(task_id) = actions.selected_task_id else {
+            return;
+        };
+        if !self.select_task(&task_id) {
+            return;
+        }
+        if let Some(run_id) = actions.selected_run_id
+            && let Ok(mut state) = self.ui_state.lock()
+        {
+            state.details_selection_mut().selected_run_id = Some(run_id);
+        }
+    }
+
     /// Open one native task viewport, reusing the stable task viewport ID.
     pub fn open_task_window(&mut self, task_id: &str) -> bool {
         let mut opened = false;
@@ -481,6 +509,33 @@ impl SupervisorApp {
         }
     }
 
+    /// Switches the composer away from the unconnected `Coordinator` default
+    /// to `harness_name` when the draft is still empty, so the live GUI opens
+    /// ready to Ask an available harness instead of sitting in draft-only mode.
+    pub(crate) fn select_default_harness_if_coordinator(&mut self, harness_name: &str) -> bool {
+        if let Ok(mut state) = self.ui_state.lock()
+            && *state.composer_target() == ComposerTarget::Coordinator
+            && state.composer_draft().trim().is_empty()
+        {
+            state.set_composer_target(ComposerTarget::Harness(harness_name.to_string()));
+            return true;
+        }
+        false
+    }
+
+    /// First locally detected harness that supports structured execution.
+    pub(crate) fn first_detected_executable_harness(&self) -> Option<String> {
+        self.cached_target_options.iter().find_map(|option| {
+            if !option.enabled {
+                return None;
+            }
+            match &option.target {
+                ComposerTarget::Harness(name) => Some(name.clone()),
+                ComposerTarget::Coordinator => None,
+            }
+        })
+    }
+
     /// Start a new task (sidebar button, `Ctrl+N`, quick switcher, preview).
     pub fn request_new_task(&mut self) {
         if let Ok(mut state) = self.ui_state.lock() {
@@ -506,6 +561,7 @@ impl SupervisorApp {
     }
 
     fn set_theme(&mut self, theme: ThemeId) {
+        self.theme_override = Some(theme);
         if self.user_config.theme != theme {
             self.user_config.theme = theme;
             self.pending_write = Some(Instant::now());
@@ -577,11 +633,11 @@ impl SupervisorApp {
         }
     }
 
-    /// Applies the active theme, density, and text size only when changed on
-    /// this context, avoiding per-frame style rebuilds.
-    fn apply_style_if_changed(&mut self, ctx: &egui::Context) {
+    /// Applies the effective theme (following OS appearance unless overridden),
+    /// density, and text size only when changed on this context.
+    fn apply_style_if_changed(&mut self, ctx: &egui::Context, active_theme: ThemeId) {
         let style_key = egui::Id::new("vibemux_applied_style");
-        let desired = (self.user_config.theme, self.user_config.density);
+        let desired = (active_theme, self.user_config.density);
         let applied = ctx.data(|data| data.get_temp::<(ThemeId, Density)>(style_key));
         if applied != Some(desired) {
             let palette = palette_for(desired.0);
@@ -989,7 +1045,36 @@ impl eframe::App for SupervisorApp {
     }
 }
 
+/// The OS light/dark appearance decides the palette until the operator
+/// picks a theme in this session; the configured theme supplies the other
+/// mode's counterpart so a chosen dark theme keeps its identity in light
+/// mode and vice versa.
+fn system_theme(ctx: &egui::Context, configured: ThemeId) -> ThemeId {
+    ctx.set_theme(egui::ThemePreference::System);
+    match ctx.theme() {
+        egui::Theme::Light => {
+            if palette_for(configured).is_light() {
+                configured
+            } else {
+                ThemeId::ClaudeLight
+            }
+        }
+        egui::Theme::Dark => {
+            if palette_for(configured).is_light() {
+                ThemeId::Claude
+            } else {
+                configured
+            }
+        }
+    }
+}
+
 impl SupervisorApp {
+    fn effective_theme(&self, ctx: &egui::Context) -> ThemeId {
+        self.theme_override
+            .unwrap_or_else(|| system_theme(ctx, self.user_config.theme))
+    }
+
     fn render_frame(&mut self, root_ui: &mut egui::Ui) {
         let context = root_ui.ctx().clone();
         let ctx = &context;
@@ -1000,9 +1085,10 @@ impl SupervisorApp {
                 "Action queue is full. The last action was not sent; please try again.".into(),
             );
         }
-        self.apply_style_if_changed(ctx);
+        let active_theme = self.effective_theme(ctx);
+        self.apply_style_if_changed(ctx, active_theme);
         root_ui.set_style(ctx.global_style());
-        let colors = super::cached_colors(self.user_config.theme);
+        let colors = super::cached_colors(active_theme);
         self.persist_if_due();
         self.handle_keyboard(ctx);
         self.sync_ask_gate();
@@ -1067,6 +1153,7 @@ impl SupervisorApp {
                     match page {
                         MainPage::CoordinatorChat => state.show_coordinator_chat(),
                         MainPage::Console => state.show_console(),
+                        MainPage::Collaborate => state.show_collaborate(),
                     }
                 }
                 if let Some(task_id) = actions.task_id {
@@ -1154,6 +1241,7 @@ impl SupervisorApp {
 
             let mut settings_changes = None;
             let mut daemon_click = None;
+            let mut collaboration_selection = None;
             let mut ask_actions = AskViewActions::default();
             let harness_target =
                 self.ui_state
@@ -1287,6 +1375,15 @@ impl SupervisorApp {
                             );
                         }
                     }
+                    MainPage::Collaborate => {
+                        let view = collaboration::CollaborationView {
+                            snapshot,
+                            selected_task_id: selected_task_id.as_deref(),
+                            has_more_runs: snapshot.tasks.iter().any(|task| task.has_more_runs),
+                        };
+                        collaboration_selection =
+                            Some(collaboration::render_page(ui, &colors, &view));
+                    }
                     MainPage::Console => {
                         let (section, selected_harness) = self
                             .ui_state
@@ -1313,6 +1410,9 @@ impl SupervisorApp {
             }
             if let Some(command) = daemon_click {
                 self.request_daemon(command);
+            }
+            if let Some(actions) = collaboration_selection {
+                self.apply_collaboration_actions(ctx, actions);
             }
             self.apply_ask_actions(ask_actions);
             self.route_pending_ask();
@@ -1409,7 +1509,7 @@ impl SupervisorApp {
             }
         }
 
-        self.render_task_viewports(ctx, self.user_config.theme);
+        self.render_task_viewports(ctx, active_theme);
         self.track_window_size(ctx);
         let active_spinner = self.daemon_job.is_running()
             || self.ask.busy()
@@ -1806,6 +1906,7 @@ mod tests {
 
     fn test_app() -> SupervisorApp {
         SupervisorApp {
+            theme_override: None,
             view_model: test_view_model(),
             snapshot: Arc::new(RwLock::new(Arc::new(fixture_snapshot()))),
             user_config: config(),
@@ -2015,6 +2116,24 @@ mod tests {
         let _ = context.run_ui(raw.clone(), |context| app.render_frame(context));
         let output = context.run_ui(raw, |context| app.render_frame(context));
         (context, output)
+    }
+
+    /// Render another frame on an existing context, preserving per-visit state
+    /// such as the Collaboration view mode.
+    fn render_again(
+        context: &egui::Context,
+        app: &mut SupervisorApp,
+        width: f32,
+        height: f32,
+    ) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, height),
+            )),
+            ..Default::default()
+        };
+        context.run_ui(raw, |context| app.render_frame(context))
     }
 
     #[test]
@@ -2484,6 +2603,122 @@ mod tests {
     }
 
     #[test]
+    fn collaboration_page_renders_the_flow_and_its_list_fallback() {
+        let mut app = test_app();
+        {
+            let mut state = app.ui_state.lock().expect("ui state");
+            state.show_collaborate();
+            assert_eq!(state.page(), MainPage::Collaborate);
+        }
+        let (context, output) = render_at(&mut app, 960.0, 600.0);
+        let texts = shape_texts(&output);
+        assert!(
+            texts.iter().any(|text| text == "Collaboration flow"),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|text| text == "Graph"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "List"), "{texts:?}");
+        // The painted flow carries the fixture's task labels.
+        assert!(texts.iter().any(|text| text == "First task"), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "Second task"), "{texts:?}");
+        // Rendering alone never opens the task detail.
+        assert!(!app.ui_state.lock().expect("ui state").details_open());
+        assert_eq!(
+            app.ui_state.lock().expect("ui state").page(),
+            MainPage::Collaborate
+        );
+
+        // The list fallback is a real mode reached through the same action
+        // handler a header click uses, not by poking the stored mode. Assert a
+        // list row, its run line, and its needs-you badge.
+        edit_snapshot(&mut app, |snapshot| {
+            snapshot.tasks[0].runs[0].state = "failed".to_string();
+            snapshot.tasks[0].has_more_runs = true;
+        });
+        app.apply_collaboration_actions(
+            &context,
+            collaboration::CollaborationActions {
+                view_mode: Some(collaboration::ViewMode::List),
+                ..Default::default()
+            },
+        );
+        let output = render_again(&context, &mut app, 960.0, 600.0);
+        let texts = shape_texts(&output);
+        assert!(texts.iter().any(|text| text == "First task"), "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Claude · implementer · Failed"),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|text| text == "Needs you"), "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Some tasks show only the most recent runs."),
+            "{texts:?}"
+        );
+        // A per-task flag is not a claim that every task is truncated.
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text == "Showing the 12 most recent Runs."),
+            "{texts:?}"
+        );
+
+        // An empty workspace shows the empty state, not a blank canvas.
+        app.set_supervisor_snapshot(SupervisorSnapshot {
+            tasks: Vec::new(),
+            ..fixture_snapshot()
+        });
+        let (_, output) = render_at(&mut app, 960.0, 600.0);
+        assert!(
+            shape_texts(&output)
+                .iter()
+                .any(|text| text == "No tasks yet"),
+            "{:?}",
+            shape_texts(&output)
+        );
+    }
+
+    #[test]
+    fn collaboration_run_selection_routes_into_the_existing_detail_selection() {
+        let mut app = test_app();
+        edit_snapshot(&mut app, |snapshot| {
+            snapshot.tasks[0].runs.push(RunView {
+                run_id: "run_2".to_string(),
+                harness: "Codex".to_string(),
+                role: "reviewer".to_string(),
+                state: "failed".to_string(),
+                ..RunView::default()
+            });
+        });
+        app.apply_collaboration_actions(
+            &egui::Context::default(),
+            collaboration::CollaborationActions {
+                selected_task_id: Some("task_1".to_string()),
+                selected_run_id: Some("run_2".to_string()),
+                ..Default::default()
+            },
+        );
+        {
+            let state = app.ui_state.lock().expect("ui state");
+            assert!(state.details_open());
+            assert_eq!(state.selected_task_id(), Some("task_1"));
+            assert_eq!(
+                state.details_selection().selected_run_id.as_deref(),
+                Some("run_2")
+            );
+        }
+        assert!(
+            app.take_supervisor_actions()
+                .iter()
+                .any(|action| matches!(action, SupervisorAction::LoadTask { task_id } if task_id == "task_1")),
+            "the selected task is still read through the existing path"
+        );
+    }
+
+    #[test]
     fn every_settings_section_renders_at_the_supported_sizes() {
         for section in settings::SettingsSection::ALL {
             for (width, height) in [(1280.0, 800.0), (960.0, 600.0)] {
@@ -2741,6 +2976,7 @@ mod tests {
     fn composer_placeholder_uses_the_muted_text_color() {
         let mut app = test_app();
         app.user_config.theme = ThemeId::ClaudeLight;
+        app.theme_override = Some(ThemeId::ClaudeLight);
         let muted = super::super::pal(&palette_for(ThemeId::ClaudeLight)).muted;
         let (_, output) = render_at(&mut app, 1280.0, 800.0);
         let placeholder = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -2805,6 +3041,7 @@ mod tests {
     fn focused_icon_button_draws_an_accent_focus_ring() {
         let mut app = test_app();
         app.user_config.theme = ThemeId::ClaudeLight;
+        app.theme_override = Some(ThemeId::ClaudeLight);
         let accent = super::super::pal(&palette_for(ThemeId::ClaudeLight)).accent;
         let context = egui::Context::default();
         let raw = egui::RawInput {

@@ -21,6 +21,8 @@ pub enum Icon {
     Folder,
     Search,
     Check,
+    /// A small fan-out: one node on the left, two on the right.
+    Share,
 }
 
 pub fn icon(ui: &mut Ui, kind: Icon, color: Color32, size: f32) {
@@ -108,6 +110,18 @@ fn paint_icon(painter: &Painter, rect: Rect, kind: Icon, color: Color32) {
                 painter.line_segment([inner, outer], Stroke::new(stroke_w * 1.25, color));
                 painter.circle_filled(outer, stroke_w * 0.55, color);
             }
+        }
+        Icon::Share => {
+            // One node fanning out to two: the shape of the collaboration flow.
+            let radius = rect.width() * 0.11;
+            let left = p(0.20, 0.50);
+            let top = p(0.80, 0.22);
+            let bottom = p(0.80, 0.78);
+            painter.line_segment([left, top], stroke);
+            painter.line_segment([left, bottom], stroke);
+            painter.circle_filled(left, radius, color);
+            painter.circle_filled(top, radius, color);
+            painter.circle_filled(bottom, radius, color);
         }
         Icon::Refresh => {
             // True 280-degree circular arc with an optically aligned arrowhead.

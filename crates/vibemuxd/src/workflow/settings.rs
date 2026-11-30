@@ -27,7 +27,8 @@ use serde_json::json;
 use vibemux_harness::AgentKind;
 use vibemux_workflow::{
     Sha256Digest, SpecIdentifier, canonical_json::canonical_digest, gateway::GatewayConfig,
-    gateway::RouteRole, slots::EvidenceClass,
+    gateway::RouteRole, planning_templates::PlanningTemplateSet, policy::OperatorPolicy,
+    slots::EvidenceClass, task_spec::WorkflowMode,
 };
 
 use super::error::WorkflowError;
@@ -80,6 +81,77 @@ pub struct WorkflowConfig {
     /// Opt-in private content retention; `None` keeps no content.
     #[serde(default)]
     pub content_retention_days: Option<u32>,
+    /// Optional planning profiles. Empty disables the planning entrypoint.
+    #[serde(default)]
+    pub planning_profiles: Vec<PlanningProfileConfig>,
+}
+
+pub const MAX_PLANNING_PROFILES: usize = 16;
+pub const MAX_PLANNING_TASKS: usize = 8;
+const MAX_PLANNING_WORKER_SLOTS: usize = 8;
+const PLANNING_PROFILE_DIGEST_DOMAIN: &str = "vibemux.workflow.planning_profile.v1";
+
+/// One pinned planning profile. It names slots, suites, the task
+/// assignment shape, the operator policy every planned request is admitted
+/// under, and an execution permission; request text and request UUIDs
+/// arrive only with a request.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningProfileConfig {
+    pub profile_id: SpecIdentifier,
+    pub workflow_key: SpecIdentifier,
+    pub mode: WorkflowMode,
+    pub worker_slots: Vec<SpecIdentifier>,
+    pub reviewer_slot: SpecIdentifier,
+    pub integration_suites: Vec<SpecIdentifier>,
+    /// Task key to the worker slot(s) that run it. Cooperative tasks name
+    /// one slot each; the single compare task names every competitor.
+    pub task_assignments: Vec<PlanningTaskAssignment>,
+    /// The operator policy every request under this profile is admitted
+    /// through. The profile digest (via the config digest) pins it, so a
+    /// replayed request can never be admitted under a changed policy.
+    pub policy: serde_json::Value,
+    pub max_tasks: usize,
+    pub allow_execution: bool,
+    /// The compiler system prompt this profile's requests are compiled
+    /// under. `builtin_v1` unless the operator pins the spec-kit-derived
+    /// `sdd_v1`; the name set is closed and parsing fails closed.
+    #[serde(default = "default_planning_template_set")]
+    pub template_set: PlanningTemplateSet,
+    /// This revision admits fixture planning only: the live model-compiler
+    /// admission (BoundReceiptV2) is not present on this branch.
+    pub fixture: bool,
+}
+
+fn default_planning_template_set() -> PlanningTemplateSet {
+    PlanningTemplateSet::BuiltinV1
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningTaskAssignment {
+    pub task_key: SpecIdentifier,
+    pub slots: Vec<SpecIdentifier>,
+}
+
+#[derive(Serialize)]
+struct PlanningProfileDigest<'a> {
+    profile: &'a PlanningProfileConfig,
+    config_digest: Sha256Digest,
+}
+
+impl PlanningProfileConfig {
+    /// The digest binds the profile to the pinned config digest.
+    pub fn digest(&self, config_digest: Sha256Digest) -> Result<Sha256Digest, WorkflowError> {
+        canonical_digest(
+            PLANNING_PROFILE_DIGEST_DOMAIN,
+            &PlanningProfileDigest {
+                profile: self,
+                config_digest,
+            },
+        )
+        .map_err(|_| WorkflowError::Internal)
+    }
 }
 
 /// One worker or reviewer slot.
@@ -311,6 +383,118 @@ fn validate(config: &WorkflowConfig) -> Result<(), WorkflowError> {
             return Err(invalid());
         }
     }
+    if config.planning_profiles.len() > MAX_PLANNING_PROFILES {
+        return Err(invalid());
+    }
+    let mut profile_ids: Vec<&SpecIdentifier> = config
+        .planning_profiles
+        .iter()
+        .map(|profile| &profile.profile_id)
+        .collect();
+    profile_ids.sort();
+    profile_ids.dedup();
+    if profile_ids.len() != config.planning_profiles.len() {
+        return Err(invalid());
+    }
+    for profile in &config.planning_profiles {
+        if !profile.fixture
+            || profile.worker_slots.is_empty()
+            || profile.worker_slots.len() > MAX_PLANNING_WORKER_SLOTS
+            || profile.max_tasks == 0
+            || profile.max_tasks > MAX_PLANNING_TASKS
+            || profile.worker_slots.contains(&profile.reviewer_slot)
+            || profile.integration_suites.is_empty()
+            || profile.integration_suites.len() > MAX_SUITES
+        {
+            return Err(invalid());
+        }
+        let mut workers = profile.worker_slots.clone();
+        workers.sort();
+        workers.dedup();
+        if workers.len() != profile.worker_slots.len() {
+            return Err(invalid());
+        }
+        for worker in &profile.worker_slots {
+            let Some(slot) = config.slots.iter().find(|slot| &slot.slot_id == worker) else {
+                return Err(invalid());
+            };
+            if !matches!(slot.route_role, RouteRole::WorkerA | RouteRole::WorkerB) {
+                return Err(invalid());
+            }
+        }
+        let Some(reviewer) = config
+            .slots
+            .iter()
+            .find(|slot| slot.slot_id == profile.reviewer_slot)
+        else {
+            return Err(invalid());
+        };
+        if reviewer.route_role != RouteRole::Reviewer {
+            return Err(invalid());
+        }
+        for suite in &profile.integration_suites {
+            if !config.verifier.suites.contains_key(suite) {
+                return Err(invalid());
+            }
+        }
+        validate_planning_profile_shape(profile)?;
+    }
+    Ok(())
+}
+
+/// Assignment and pinned-policy shape shared by every profile.
+fn validate_planning_profile_shape(profile: &PlanningProfileConfig) -> Result<(), WorkflowError> {
+    if profile.task_assignments.is_empty() || profile.task_assignments.len() > profile.max_tasks {
+        return Err(WorkflowError::ConfigInvalid);
+    }
+    let mut task_keys: Vec<&SpecIdentifier> = profile
+        .task_assignments
+        .iter()
+        .map(|assignment| &assignment.task_key)
+        .collect();
+    task_keys.sort();
+    task_keys.dedup();
+    if task_keys.len() != profile.task_assignments.len() {
+        return Err(WorkflowError::ConfigInvalid);
+    }
+    let mut used_slots: Vec<&SpecIdentifier> = Vec::new();
+    for assignment in &profile.task_assignments {
+        if assignment.slots.is_empty() {
+            return Err(WorkflowError::ConfigInvalid);
+        }
+        let mut slots = assignment.slots.clone();
+        slots.sort();
+        slots.dedup();
+        if slots.len() != assignment.slots.len() {
+            return Err(WorkflowError::ConfigInvalid);
+        }
+        for slot in &assignment.slots {
+            if !profile.worker_slots.contains(slot) {
+                return Err(WorkflowError::ConfigInvalid);
+            }
+            used_slots.push(slot);
+        }
+    }
+    // Every declared worker slot runs exactly one planned task.
+    used_slots.sort();
+    used_slots.dedup();
+    if used_slots.len() != profile.worker_slots.len() {
+        return Err(WorkflowError::ConfigInvalid);
+    }
+    // The pinned policy must parse and must declare every integration suite
+    // as a trusted verifier suite.
+    let policy_bytes =
+        serde_json::to_vec(&profile.policy).map_err(|_| WorkflowError::ConfigInvalid)?;
+    let policy = OperatorPolicy::parse(&policy_bytes).map_err(|_| WorkflowError::ConfigInvalid)?;
+    for suite in &profile.integration_suites {
+        if !policy
+            .verifier_suites
+            .iter()
+            .any(|declared| &declared.suite_id == suite)
+        {
+            return Err(WorkflowError::ConfigInvalid);
+        }
+    }
     Ok(())
 }
 
@@ -499,5 +683,117 @@ mod tests {
         let mut value = config_json(outside.path(), &executable);
         value["unknown"] = json!(true);
         assert!(serde_json::from_value::<WorkflowConfig>(value).is_err());
+    }
+
+    fn profile_policy() -> serde_json::Value {
+        json!({
+            "schema_version": 1,
+            "policy_version": "fixture_policy_v1",
+            "writable_roots": ["src/**", "tests/worker_store/**"],
+            "protected_paths": ["package.json", "CONTRACT.md"],
+            "allowed_tools": ["read_files", "search_files", "edit_files", "write_files",
+                "run_dev_tests"],
+            "verifier_suites": [{"suite_id": "api", "description": "Trusted api suite."}],
+            "budget_caps": {"max_turns": 6, "max_repairs": 2, "max_elapsed_seconds": 1800,
+                "max_model_requests": 40},
+            "max_parallel_slots": 2,
+            "max_supervisor_decisions": 16,
+            "max_optimizer_candidates": 4,
+            "content_store_opt_in": false,
+            "aag_only": true,
+        })
+    }
+
+    fn planning_profile() -> serde_json::Value {
+        json!({
+            "profile_id": "fixture_small",
+            "workflow_key": "taskboard",
+            "mode": "cooperate",
+            "worker_slots": ["slot_a"],
+            "reviewer_slot": "review",
+            "integration_suites": ["api"],
+            "task_assignments": [{"task_key": "store", "slots": ["slot_a"]}],
+            "policy": profile_policy(),
+            "max_tasks": 1,
+            "allow_execution": true,
+            "template_set": "sdd_v1",
+            "fixture": true,
+        })
+    }
+
+    #[test]
+    fn planning_profile_digest_binds_the_profile_to_the_config() {
+        let profile: PlanningProfileConfig =
+            serde_json::from_value(planning_profile()).expect("shape");
+        let config_a = Sha256Digest::of(b"config-a");
+        let config_b = Sha256Digest::of(b"config-b");
+        let digest = profile.digest(config_a).expect("digest");
+        assert_eq!(digest, profile.digest(config_a).expect("stable"));
+        assert_eq!(digest.to_hex().len(), 64);
+        assert_ne!(digest, profile.digest(config_b).expect("config bound"));
+        let mut changed = profile.clone();
+        changed.max_tasks = 2;
+        assert_ne!(digest, changed.digest(config_a).expect("profile bound"));
+    }
+
+    #[test]
+    fn planning_profiles_must_pin_fixture_roles_and_known_suites() {
+        let outside = tempfile::tempdir().expect("outside");
+        let executable = outside.path().join("tool.exe");
+        let profile = planning_profile();
+        let with_profile = |mutate: &dyn Fn(&mut serde_json::Value)| {
+            let mut value = config_json(outside.path(), &executable);
+            let mut entry = profile.clone();
+            mutate(&mut entry);
+            value["planning_profiles"] = json!([entry]);
+            value
+        };
+        let config: WorkflowConfig = serde_json::from_value(with_profile(&|_| {})).expect("shape");
+        validate(&config).expect("valid profile");
+
+        let mut rejected: Vec<serde_json::Value> = vec![
+            with_profile(&|entry| entry["fixture"] = json!(false)),
+            with_profile(&|entry| entry["task_assignments"] = json!([])),
+            with_profile(&|entry| {
+                entry["task_assignments"] = json!([
+                    {"task_key": "store", "slots": ["slot_a"]},
+                    {"task_key": "extra", "slots": ["slot_a"]},
+                ])
+            }),
+            with_profile(&|entry| {
+                entry["task_assignments"] = json!([
+                    {"task_key": "store", "slots": []},
+                ])
+            }),
+            with_profile(&|entry| {
+                entry["task_assignments"] = json!([
+                    {"task_key": "store", "slots": ["review"]},
+                ])
+            }),
+            with_profile(&|entry| entry["policy"] = json!({"schema_version": 2})),
+            with_profile(&|entry| entry["policy"]["verifier_suites"] = json!([])),
+            with_profile(&|entry| entry["worker_slots"] = json!(["review"])),
+            with_profile(&|entry| entry["reviewer_slot"] = json!("slot_a")),
+            with_profile(&|entry| entry["integration_suites"] = json!(["unknown"])),
+            with_profile(&|entry| entry["integration_suites"] = json!([])),
+            with_profile(&|entry| entry["worker_slots"] = json!([])),
+            with_profile(&|entry| entry["worker_slots"] = json!(["slot_a", "slot_a"])),
+            with_profile(&|entry| entry["max_tasks"] = json!(0)),
+            with_profile(&|entry| entry["max_tasks"] = json!(9)),
+        ];
+        let mut duplicate = with_profile(&|_| {});
+        duplicate["planning_profiles"] = json!([profile, profile]);
+        rejected.push(duplicate);
+        let mut extra_field = with_profile(&|_| {});
+        extra_field["planning_profiles"][0]["request_text"] = json!("not config");
+        assert!(serde_json::from_value::<WorkflowConfig>(extra_field).is_err());
+        // The template name set is closed: parsing fails before validation.
+        let mut unknown_template = with_profile(&|_| {});
+        unknown_template["planning_profiles"][0]["template_set"] = json!("constitution_v9");
+        assert!(serde_json::from_value::<WorkflowConfig>(unknown_template).is_err());
+        for value in rejected {
+            let config: WorkflowConfig = serde_json::from_value(value).expect("shape");
+            assert_eq!(validate(&config), Err(WorkflowError::ConfigInvalid));
+        }
     }
 }

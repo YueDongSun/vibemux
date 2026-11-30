@@ -9,6 +9,7 @@
 
   const icon_for_view: Record<console_view_id, icon_name> = {
     tasks: 'tasks',
+    collaborate: 'collaborate',
     daemon: 'daemon',
     sessions: 'sessions',
     decisions: 'decisions',

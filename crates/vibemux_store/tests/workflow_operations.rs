@@ -189,7 +189,7 @@ fn schema_ten_upgrades_without_rewriting_audit_and_failed_migration_rolls_back()
     let connection = rusqlite::Connection::open(file.path()).unwrap();
     connection
         .execute_batch(
-            "DROP TABLE workflow_operations; DELETE FROM schema_migrations WHERE version=15;",
+            "DROP TABLE workflow_operations; DELETE FROM schema_migrations WHERE version=16;",
         )
         .unwrap();
     let before: Vec<String> = connection
@@ -215,14 +215,16 @@ fn schema_ten_upgrades_without_rewriting_audit_and_failed_migration_rolls_back()
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     connection
-        .execute_batch("DELETE FROM schema_migrations WHERE version=15;")
+        .execute_batch(
+            "DROP TABLE workflow_operations;              CREATE INDEX workflow_operations_state ON events(sequence);              DELETE FROM schema_migrations WHERE version=16;",
+        )
         .unwrap();
     drop(connection);
     assert!(
         SqliteStore::open(file.path()).is_err(),
-        "a colliding table is not silently treated as a migration"
+        "a colliding index is not silently treated as a migration"
     );
     let connection = rusqlite::Connection::open(file.path()).unwrap();
     let version: u32 = connection
@@ -230,5 +232,5 @@ fn schema_ten_upgrades_without_rewriting_audit_and_failed_migration_rolls_back()
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, 15);
 }

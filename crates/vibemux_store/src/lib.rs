@@ -19,9 +19,11 @@ use vibemux_harness::{
 use vibemux_types::{ProjectId, Run, Task};
 
 mod a2a;
+mod chat_migrations;
 mod decision;
 mod frontend;
 mod harness_dispatch;
+pub mod lineage;
 mod sql_integer;
 mod workflow;
 pub use a2a::A2aCommitOutcome;
@@ -31,6 +33,7 @@ pub use harness_dispatch::{
     HarnessDispatchClaim, HarnessDispatchCommit, HarnessDispatchFinish, HarnessDispatchRecord,
     HarnessDispatchRecovery, QuarantinedDispatch,
 };
+pub use lineage::{SchemaInspection, SchemaLineage, inspect_database};
 pub use workflow::{
     AttemptPurpose, ContentEntry, ContentKind, ContentState, ContractEditAdmission,
     ContractEditCommit, ContractEditRecord, ControllerCommit, ControllerOutboxCommit,
@@ -45,7 +48,7 @@ pub use workflow::{
     WorkflowSnapshot,
 };
 
-pub const STORE_SCHEMA_VERSION: u32 = 15;
+pub const STORE_SCHEMA_VERSION: u32 = 16;
 pub const SQLITE_BUSY_TIMEOUT_MILLISECONDS: u64 = 5_000;
 
 const INITIAL_SCHEMA: &str = r#"
@@ -133,6 +136,18 @@ pub enum StoreError {
     InvalidSequence,
     #[error("database schema {found} is newer than supported version {supported}")]
     NewerSchema { found: u32, supported: u32 },
+    #[error(
+        "recognized database lineage {lineage} at schema {found} is not openable by this binary (supported schema {supported}); the database was left unchanged"
+    )]
+    KnownLineage {
+        lineage: &'static str,
+        found: u32,
+        supported: u32,
+    },
+    #[error("database is not a Rust VibeMux store: {reason}; the database was left unchanged")]
+    UnsupportedDatabase { reason: &'static str },
+    #[error("store schema {found} is missing required objects: {missing}")]
+    SchemaIncomplete { found: u32, missing: String },
     #[error("harness snapshot state is invalid: {0}")]
     InvalidHarnessState(&'static str),
     #[error("unknown harness name: {0}")]
@@ -174,6 +189,9 @@ impl StoreError {
             Self::IdempotencyKeyRequired => "store_idempotency_key_required",
             Self::InvalidSequence => "store_invalid_sequence",
             Self::NewerSchema { .. } => "store_newer_schema",
+            Self::KnownLineage { .. } => "store_known_lineage",
+            Self::UnsupportedDatabase { .. } => "store_unsupported_database",
+            Self::SchemaIncomplete { .. } => "store_schema_incomplete",
             Self::InvalidHarnessState(code) => code,
             Self::UnknownHarness(_) => "store_unknown_harness",
             Self::InvalidFrontendLimit => "store_frontend_invalid_limit",
@@ -276,12 +294,18 @@ pub struct SqliteStore {
 
 impl SqliteStore {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        // Classify an existing database through a read-only connection first:
+        // a refused lineage must not be modified, not even by the read-write
+        // open that would otherwise run before the check.
+        if path.exists() {
+            let inspection = lineage::inspect_database(path)?;
+            if let Some(error) = lineage::refusal(&inspection) {
+                return Err(error);
+            }
+        }
         let connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MILLISECONDS))?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "temp_store", "MEMORY")?;
-        connection.pragma_update(None, "cache_size", -16_000_i64)?;
         let mut store = Self {
             connection,
             cached_project_id: Cell::new(None),
@@ -711,38 +735,19 @@ impl SqliteStore {
     }
 
     fn migrate(&mut self) -> Result<(), StoreError> {
-        let table_exists: bool = self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations')",
-            [],
-            |row| row.get(0),
-        )?;
-        let found: u32 = if table_exists {
-            self.connection.query_row(
-                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-                [],
-                |row| row.get(0),
-            )?
-        } else {
-            0
-        };
-        if found > STORE_SCHEMA_VERSION {
-            return Err(StoreError::NewerSchema {
-                found,
-                supported: STORE_SCHEMA_VERSION,
-            });
+        // Classify before writing anything: a recognized but unsupported
+        // lineage (reports schema 10, chat schema 10-14) and a foreign Python
+        // store are refused so the owner can upgrade them deliberately.
+        let inspection = lineage::inspect(&self.connection)?;
+        if let Some(error) = lineage::refusal(&inspection) {
+            return Err(error);
         }
-        // The unmerged native-session branch used versions 10–14 for a
-        // different lineage. A numeric marker alone cannot authorize a
-        // migration. Never rewrite that branch's user database.
-        if found >= 10 {
-            let reports: bool = self.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_worker_reports')",
-                [], |row| row.get(0),
-            )?;
-            if !reports || (11..15).contains(&found) {
-                return Err(StoreError::Workflow("store_schema_lineage_incompatible"));
-            }
-        }
+        self.connection.pragma_update(None, "journal_mode", "WAL")?;
+        self.connection
+            .pragma_update(None, "temp_store", "MEMORY")?;
+        self.connection
+            .pragma_update(None, "cache_size", -16_000_i64)?;
+        let found = inspection.found_version;
         if found == 0 {
             self.connection.execute_batch(INITIAL_SCHEMA)?;
         }
@@ -803,20 +808,86 @@ impl SqliteStore {
             transaction.execute_batch(workflow::MIGRATION_V9)?;
             transaction.commit()?;
         }
+        // Unified schema 16 reconciles all historical lineages without data loss:
+        // - chat tables occupy 10-14 (PR #49)
+        // - worker reports occupy 15 (PR #52 / ADR 057)
+        // - durable goal operations occupy 16 (PR #58 / ADR 074)
+        let reports_only_ten = inspection.lineage == lineage::SchemaLineage::ReportsSchema10;
+        let goal_ops_fifteen = inspection.lineage == lineage::SchemaLineage::GoalOpsSchema15;
+        let has_reports = inspection
+            .tables
+            .iter()
+            .any(|table| table == "workflow_worker_reports");
+        let has_operations = inspection
+            .tables
+            .iter()
+            .any(|table| table == "workflow_operations");
+
         if found < 10 {
             let transaction = self
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            transaction.execute_batch(workflow::MIGRATION_V10)?;
+            transaction.execute_batch(chat_migrations::MIGRATION_V10_CHAT_TABLES)?;
+            mark_migration(&transaction, 10)?;
+            transaction.commit()?;
+        } else if reports_only_ten || goal_ops_fifteen {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute_batch(chat_migrations::MIGRATION_V10_CHAT_TABLES)?;
+            transaction.commit()?;
+        }
+        if found < 11 || goal_ops_fifteen {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute_batch(chat_migrations::MIGRATION_V11)?;
+            transaction.commit()?;
+        }
+        if found < 12 || goal_ops_fifteen {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute_batch(chat_migrations::MIGRATION_V12)?;
+            transaction.commit()?;
+        }
+        if found < 13 || goal_ops_fifteen {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute_batch(chat_migrations::MIGRATION_V13)?;
+            transaction.commit()?;
+        }
+        if found < 14 || goal_ops_fifteen {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute_batch(chat_migrations::MIGRATION_V14)?;
             transaction.commit()?;
         }
         if found < 15 {
             let transaction = self
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            transaction.execute_batch(workflow::MIGRATION_V15)?;
+            if has_reports {
+                mark_migration(&transaction, 15)?;
+            } else {
+                transaction.execute_batch(chat_migrations::MIGRATION_V15_REPORTS_STRICT)?;
+            }
             transaction.commit()?;
         }
+        if found < 16 {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if has_operations {
+                mark_migration(&transaction, 16)?;
+            } else {
+                transaction.execute_batch(workflow::MIGRATION_V16)?;
+            }
+            transaction.commit()?;
+        }
+        lineage::verify_current(&self.connection)?;
         Ok(())
     }
 
@@ -1016,6 +1087,15 @@ fn seed_harness_projections(transaction: &Transaction<'_>) -> Result<(), StoreEr
             config_json,
             raw_sequence,
         ],
+    )?;
+    Ok(())
+}
+
+fn mark_migration(transaction: &Transaction<'_>, version: u32) -> Result<(), StoreError> {
+    transaction.execute(
+        "INSERT INTO schema_migrations(version, applied_at) \
+         VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        params![version],
     )?;
     Ok(())
 }
@@ -1280,7 +1360,7 @@ mod tests {
             let result = SqliteStore::open(temporary.path());
             if conflict {
                 assert!(result.is_err());
-                assert_eq!(schema_version(temporary.path()), 9);
+                assert_eq!(schema_version(temporary.path()), 14);
                 let connection = Connection::open(temporary.path()).expect("inspect");
                 let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='workflow_worker_reports')", [], |row| row.get(0)).expect("table");
                 assert!(!exists);

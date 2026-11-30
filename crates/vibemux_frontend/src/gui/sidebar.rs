@@ -115,6 +115,10 @@ fn render_expanded(ui: &mut Ui, c: &C, view: &SidebarView<'_>, actions: &mut Sid
             if design::nav_row(ui, c, "Console", Icon::Grid, console) {
                 actions.page = Some(MainPage::Console);
             }
+            let collaborate = !view.settings_open && view.page == MainPage::Collaborate;
+            if design::nav_row(ui, c, "Collaborate", Icon::Share, collaborate) {
+                actions.page = Some(MainPage::Collaborate);
+            }
             ui.add_space(18.0);
             folders_section(ui, c, view, actions);
             ui.add_space(18.0);
@@ -153,6 +157,7 @@ fn render_rail(ui: &mut Ui, c: &C, view: &SidebarView<'_>, actions: &mut Sidebar
                     && view.page == MainPage::CoordinatorChat
                     && !view.welcome_active;
                 let console_active = !view.settings_open && view.page == MainPage::Console;
+                let collaborate_active = !view.settings_open && view.page == MainPage::Collaborate;
                 let buttons = [
                     (
                         Icon::SidebarToggle,
@@ -173,6 +178,12 @@ fn render_rail(ui: &mut Ui, c: &C, view: &SidebarView<'_>, actions: &mut Sidebar
                         "sidebar_rail_console",
                         console_active,
                     ),
+                    (
+                        Icon::Share,
+                        "Collaborate",
+                        "sidebar_rail_collaborate",
+                        collaborate_active,
+                    ),
                     (Icon::Folder, "Open folder…", "sidebar_rail_folder", false),
                     (
                         Icon::Settings,
@@ -190,6 +201,7 @@ fn render_rail(ui: &mut Ui, c: &C, view: &SidebarView<'_>, actions: &mut Sidebar
                             Icon::Plus => actions.new_task = true,
                             Icon::Chat => actions.page = Some(MainPage::CoordinatorChat),
                             Icon::Grid => actions.page = Some(MainPage::Console),
+                            Icon::Share => actions.page = Some(MainPage::Collaborate),
                             Icon::Folder => actions.open_folder_dialog = true,
                             _ => actions.open_settings = true,
                         }

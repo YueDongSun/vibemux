@@ -4,7 +4,7 @@
 use super::*;
 use crate::sql_integer::{from_sql_u64, to_sql_u64};
 
-pub(crate) const MIGRATION_V15: &str = r#"
+pub(crate) const MIGRATION_V16: &str = r#"
 CREATE TABLE workflow_operations (
     event_id TEXT PRIMARY KEY,
     fingerprint TEXT NOT NULL,
@@ -14,7 +14,7 @@ CREATE TABLE workflow_operations (
 );
 CREATE INDEX workflow_operations_state ON workflow_operations(state);
 INSERT INTO schema_migrations(version, applied_at)
-VALUES (15, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+VALUES (16, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
 "#;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

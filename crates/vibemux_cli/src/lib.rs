@@ -5,11 +5,13 @@
 
 pub mod application;
 mod argument_scan;
+pub mod capabilities_commands;
 pub mod command;
 pub mod decision_commands;
 pub mod dispatch_commands;
 pub mod dsh_commands;
 pub mod failure;
+pub mod mcp_commands;
 pub mod output;
 pub mod plugin_commands;
 pub use vibemux_probe::snapshot as probe;
@@ -250,6 +252,10 @@ pub enum CliCommand {
     Plugins {
         project_root: Option<PathBuf>,
     },
+    /// The read-only capability catalog (additive Control v10 operation).
+    Capabilities {
+        project_root: Option<PathBuf>,
+    },
     /// The observation-only `terminal` verbs.
     Terminal {
         project_root: Option<PathBuf>,
@@ -306,6 +312,24 @@ pub enum DaemonCliError {
     PromptUnavailable,
     #[error("dispatch prompt must be non-blank UTF-8 of at most 32 KiB")]
     InvalidPrompt,
+    #[error("writing a dispatch config may enable paid vendor turns: pass --yes to confirm")]
+    DispatchProvisionConfirmationRequired,
+    #[error("an existing harness dispatch config differs: pass --force to replace it")]
+    DispatchProvisionConflict,
+    #[error("the harness dispatch config path is not a regular file")]
+    DispatchProvisionUnsafeTarget,
+    #[error("the planned harness dispatch config would be rejected by the daemon")]
+    DispatchProvisionConfigRejected,
+    #[error("no verified harness executable can be provisioned into a dispatch route")]
+    DispatchProvisionEmpty,
+    #[error("harness dispatch provision could not read or write its files")]
+    DispatchProvisionIo,
+    #[error("the probe cache cannot be used for dispatch provisioning")]
+    DispatchProvisionCacheInvalid,
+    #[error("planning document could not be read")]
+    PlanningDocumentUnavailable,
+    #[error("planning document must be non-blank UTF-8 JSON within its bound")]
+    PlanningDocumentInvalid,
     #[error("compiled workflow contract was rejected: {}", .0.join(", "))]
     ContractRejected(Vec<String>),
 }
@@ -331,8 +355,19 @@ impl DaemonCliError {
             Self::HarnessProbeCacheMissing(_) => "harness_probe_cache_missing",
             Self::HarnessNotDetected(_) => "harness_not_detected",
             Self::UnknownHarness(_) => "store_unknown_harness",
+            Self::DispatchProvisionConfirmationRequired => {
+                "harness_dispatch_provision_confirmation_required"
+            }
+            Self::DispatchProvisionConflict => "harness_dispatch_provision_conflict",
+            Self::DispatchProvisionUnsafeTarget => "harness_dispatch_provision_unsafe_target",
+            Self::DispatchProvisionConfigRejected => "harness_dispatch_provision_config_rejected",
+            Self::DispatchProvisionEmpty => "harness_dispatch_provision_empty",
+            Self::DispatchProvisionIo => "harness_dispatch_provision_io",
+            Self::DispatchProvisionCacheInvalid => "harness_dispatch_provision_cache_invalid",
             Self::PromptUnavailable => "cli_prompt_unavailable",
             Self::InvalidPrompt => "harness_dispatch_invalid_prompt",
+            Self::PlanningDocumentUnavailable => "cli_planning_document_unavailable",
+            Self::PlanningDocumentInvalid => "workflow_planning_document_invalid",
             Self::ContractRejected(_) => "workflow_contract_rejected",
         }
     }
@@ -530,6 +565,9 @@ pub fn parse_cli_arguments(
     }
     if verb == "plugins" {
         return plugin_commands::parse_plugin_arguments(&arguments[1..]);
+    }
+    if verb == "capabilities" {
+        return capabilities_commands::parse_capability_arguments(&arguments[1..]);
     }
     if verb == "terminal" {
         return terminal_commands::parse_terminal_arguments(&arguments[1..]);

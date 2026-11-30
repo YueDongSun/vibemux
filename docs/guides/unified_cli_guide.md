@@ -18,8 +18,9 @@ Supervisor Chat GUI and is unrelated to `vibemuxctl ui`.
 
 To run `vibemuxctl` by name instead of through `.\target\debug\`, install the
 release build into one directory and put that directory on your user PATH. The
-daemon, launch trampoline, probe, decision peer, and terminal observer stay
-beside `vibemuxctl` because the CLI and daemon find each other by location.
+daemon, launch trampoline, probe, MCP host, decision peer, and terminal observer
+stay beside `vibemuxctl` because the CLI and daemon find each other by location;
+`mcp install` in particular resolves `vibemux_mcp` from that sibling directory.
 
 ```powershell
 .\scripts\install_local_tools.ps1 -build -dry_run
@@ -177,6 +178,8 @@ vendor output.
 .\target\debug\vibemuxctl.exe tasks list --project-root .
 .\target\debug\vibemuxctl.exe tasks list --limit 5 --after <task_id> --project-root .
 .\target\debug\vibemuxctl.exe tasks show <task_id> --project-root .
+vibemuxctl.exe tasks events <task_id> [--after-sequence <n>] [--limit <limit>] --project-root .
+.\target\debug\vibemuxctl.exe capabilities --project-root .
 .\target\debug\vibemuxctl.exe plugins status --project-root .
 .\target\debug\vibemuxctl.exe terminal inspect <task_id> <run_id> --project-root .
 .\target\debug\vibemuxctl.exe terminal link <task_id> <run_id> --instance-id <id> --pane-id <pane_id> --project-root .
@@ -190,6 +193,19 @@ vendor output.
   event summaries, and artifact digests. An unknown id fails with
   `frontend_task_not_found`. Neither verb creates a task: a task comes from
   `dispatch submit` or `workflow start`.
+- `capabilities` returns the daemon's content-free capability catalog: every
+  control operation with its stable name, minimum protocol version, read/write
+  access, schema ids, and handler group, plus one row per harness runtime with
+  its build-supported actions, operator configuration, probe observation, and
+  enabled actions. `qualified_actions` is empty because the daemon records no
+  live qualification. The operation is additive at Control v10; a daemon that
+  predates it fails with `control_capabilities_unavailable` and the legacy
+  reads keep working. See [ADR 058](../adr/058_capability_discovery.md).
+- `tasks events` pages the task's canonical events oldest first. The cursor
+  is `next_after_sequence`; `has_more` and the reported `earliest_sequence`
+  and `latest_sequence` let a consumer detect a cursor older than the
+  retained floor and resynchronize. Scoped sequences may skip numbers when
+  other tasks' events interleave. See [ADR 058](../adr/058_capability_discovery.md).
 - `plugins status` lists each registered plugin's state, restart count, and last
   error code. It cannot start, restart, or cancel a plugin. The registry is
   empty unless the operator started the daemon with `--plugin-config`, which
@@ -204,6 +220,42 @@ vendor output.
   and is lost on restart. Nothing attaches to a pane, sends input, launches a
   harness, or reads terminal output, and a pane is never evidence that a run
   succeeded.
+
+## Register the MCP Host with Claude Desktop
+
+`mcp` writes only the desktop client's JSON configuration; it starts no daemon,
+MCP host, or model request. Claude Desktop reads its configuration from
+`%APPDATA%\Claude\claude_desktop_config.json` on Windows and
+`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS.
+`--config <path>` overrides discovery, and `--client claude-desktop` is the only
+supported client.
+
+```powershell
+\target\debug\vibemuxctl.exe mcp install --project-root .
+\target\debug\vibemuxctl.exe mcp status  --project-root .
+\target\debug\vibemuxctl.exe mcp doctor  --project-root . --bundle .\mcp-bundle
+```
+
+`install` resolves `vibemux_mcp` from `--binary`, else the directory beside
+`vibemuxctl` (`\target\debug\` after the workspace build above), else `PATH`,
+and merges `mcpServers.vibemux` with the absolute binary path and
+`--descriptor <project runtime descriptor>` while preserving every other entry
+and its order. Keys it does not own inside the `vibemux` entry and extra
+arguments such as `--deny_metadata_read` are kept, so an already hardened entry
+is left alone. It is idempotent; the first change writes a timestamped `.bak`
+beside the configuration and replaces the file atomically, keeping the existing
+file's permissions. A new configuration is owner-only on Unix (mode `0600`); on
+Windows the file is created under the client directory and inherits that
+directory's ACLs, so "owner-only" there depends on the directory's access
+control rather than a file mode. Malformed JSON,
+including a duplicate object key, is refused with `mcp_config_malformed` and
+left untouched. `status` reports `match`, `mismatch`, `not_installed`,
+`config_missing`, or `config_malformed` without writing. `doctor` checks the
+binary, its execute bit, the configuration parse, the owned entry, the
+descriptor source, and stale absolute command paths, with one remediation per
+failure; `--bundle <dir>` writes a redacted `mcp_doctor.json` containing only
+the configuration and binary paths and the check results, never environment
+values or prompt text.
 
 ## From the Python `vibemux` CLI
 

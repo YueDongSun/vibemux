@@ -1,11 +1,12 @@
 //! Native application adapter joining presentation with the control reader.
 //!
 //! It owns the observation client for the active project folder, restarts
-//! it when the user switches folders, runs the daemon starts and stops the
-//! user asks for on a worker thread, and drives read-only Asks through the
-//! Ask bridge, so the UI never blocks on them.
+//! it when the user switches folders, automatically starts the folder's local
+//! daemon once on open when it is not yet running (respecting an explicit
+//! user stop), runs daemon starts and stops on a worker thread, and drives
+//! read-only Asks through the Ask bridge so the UI never blocks on them.
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         mpsc::{self, Receiver, TryRecvError},
@@ -14,7 +15,7 @@ use std::{
 
 use crate::{
     daemon_control::{self, DaemonCommand, DaemonControlResult},
-    gui::{DaemonJob, EguiNotifier, VibeMuxApp},
+    gui::{AskAvailability, DaemonJob, EguiNotifier, VibeMuxApp},
     live_ask::AskBridge,
     live_console::ConsoleBridge,
     supervisor_client::FrontendClient,
@@ -30,6 +31,14 @@ pub struct LiveApp {
     context: egui::Context,
     /// The result of the start or stop in flight, if any.
     daemon_result: Option<Receiver<DaemonControlResult>>,
+    /// Ensures auto-start runs at most once per folder, never looping on error.
+    auto_start_attempted: bool,
+    /// Set when the operator explicitly clicks Stop so auto-start stays off
+    /// for this folder until they click Start or switch folders.
+    user_stopped_daemon: bool,
+    /// Whether the composer has already been promoted to an Ask-ready harness
+    /// for the current folder.
+    promoted_ready_harness: bool,
     ask: AskBridge,
     console: ConsoleBridge,
 }
@@ -38,12 +47,18 @@ impl LiveApp {
     pub fn new(mut app: VibeMuxApp, context: egui::Context) -> Self {
         let (client, snapshot) = connect(app.active_project().map(PathBuf::from), &context);
         app.replace_snapshot(Arc::clone(&snapshot));
+        if let Some(harness) = app.first_detected_executable_harness() {
+            let _ = app.select_default_harness_if_coordinator(&harness);
+        }
         Self {
             app,
             client,
             snapshot,
             context,
             daemon_result: None,
+            auto_start_attempted: false,
+            user_stopped_daemon: false,
+            promoted_ready_harness: false,
             ask: AskBridge::default(),
             console: ConsoleBridge::default(),
         }
@@ -55,13 +70,47 @@ impl LiveApp {
         self.client = None;
         self.ask.reset();
         self.console.reset();
+        self.auto_start_attempted = false;
+        self.user_stopped_daemon = false;
+        self.promoted_ready_harness = false;
         let (client, snapshot) = connect(Some(folder), &self.context);
         self.client = client;
         self.snapshot = snapshot;
         self.app.replace_snapshot(Arc::clone(&self.snapshot));
+        if let Some(harness) = self.app.first_detected_executable_harness() {
+            let _ = self.app.select_default_harness_if_coordinator(&harness);
+        }
+    }
+
+    fn maybe_auto_start_daemon(&mut self) {
+        if self.auto_start_attempted
+            || self.user_stopped_daemon
+            || self.daemon_result.is_some()
+            || self.snapshot.connection.code.as_deref() != Some("daemon_not_running")
+        {
+            return;
+        }
+        let Some(folder) = self.app.active_project() else {
+            return;
+        };
+        // Never auto-start a daemon at the filesystem root.
+        if folder == Path::new("/") {
+            return;
+        }
+        self.auto_start_attempted = true;
+        self.app
+            .set_daemon_job(DaemonJob::Running(DaemonCommand::Start));
+        self.start_daemon_job(DaemonCommand::Start);
     }
 
     fn start_daemon_job(&mut self, command: DaemonCommand) {
+        match command {
+            DaemonCommand::Stop => self.user_stopped_daemon = true,
+            DaemonCommand::Start => {
+                self.user_stopped_daemon = false;
+                self.auto_start_attempted = true;
+            }
+        }
         let Some(folder) = self.app.active_project().map(PathBuf::from) else {
             self.app
                 .set_daemon_job(DaemonJob::Failed("Open a folder first.".to_string()));
@@ -144,6 +193,7 @@ impl eframe::App for LiveApp {
             self.app.replace_snapshot(Arc::clone(&self.snapshot));
         }
         self.poll_daemon_job();
+        self.maybe_auto_start_daemon();
         self.app.ui(ui, frame);
         if let Some(folder) = self.app.take_project_switch() {
             self.switch_folder(folder);
@@ -159,6 +209,14 @@ impl eframe::App for LiveApp {
             connected,
             &self.context,
         );
+        if !self.promoted_ready_harness
+            && let AskAvailability::Ready(harnesses) = &self.app.ask_state().availability
+            && let Some(first) = harnesses.first()
+        {
+            let name = first.display_name().to_string();
+            let _ = self.app.select_default_harness_if_coordinator(&name);
+            self.promoted_ready_harness = true;
+        }
         let console_open = self.app.console_open();
         if let Some(view_model) = self.console.tick(
             self.app.console_data(),

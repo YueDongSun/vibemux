@@ -29,7 +29,12 @@ use vibemux_probe::{ProbeReport, ProbeState};
 /// File name the daemon reads under `.vibemux`.
 pub const DISPATCH_CONFIG_FILE_NAME: &str = "harness_dispatch.json";
 /// Environment variables a vendor CLI may need to find its login.
-pub const DEFAULT_ENVIRONMENT_NAMES: [&str; 3] = ["USERPROFILE", "APPDATA", "LOCALAPPDATA"];
+#[cfg(windows)]
+pub const DEFAULT_ENVIRONMENT_NAMES: [&str; 4] = ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATH"];
+/// Environment variables a vendor CLI may need to find its login on POSIX hosts.
+#[cfg(not(windows))]
+pub const DEFAULT_ENVIRONMENT_NAMES: [&str; 4] =
+    ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "PATH"];
 /// The harnesses the setup offers, with their execution protocol.
 pub const ASK_HARNESSES: [(AgentKind, NativeProtocol); 2] = [
     (AgentKind::Claude, NativeProtocol::ClaudeStreamJson),
@@ -118,7 +123,24 @@ pub fn plan_routes(
                 .push((harness, SkipReason::NotANativeExecutable));
             continue;
         }
-        if executable.starts_with(project_root) {
+        let canonical_root =
+            fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+        if let Ok(canonical) = fs::canonicalize(&executable) {
+            if canonical.starts_with(&canonical_root) {
+                plan.skipped.push((harness, SkipReason::InsideProject));
+                continue;
+            }
+            // Reject symlinked script shims (e.g. `codex -> .../codex.js` or `#!` scripts)
+            // that the daemon's config_loader refuses at startup.
+            if !canonical.is_file()
+                || validate_executable(&canonical, policy).is_err()
+                || is_script_file(&canonical)
+            {
+                plan.skipped
+                    .push((harness, SkipReason::NotANativeExecutable));
+                continue;
+            }
+        } else if executable.starts_with(project_root) {
             plan.skipped.push((harness, SkipReason::InsideProject));
             continue;
         }
@@ -129,6 +151,14 @@ pub fn plan_routes(
         });
     }
     plan
+}
+
+fn is_script_file(path: &Path) -> bool {
+    use std::io::Read;
+    let mut prefix = [0u8; 2];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut prefix))
+        .is_ok_and(|()| prefix == *b"#!")
 }
 
 /// The config document for `routes`: enabled, executing, read-only routes

@@ -1,13 +1,14 @@
 //! Application orchestration. UI and inspection never start a daemon or model turn.
 use crate::{
     CliCommand, DaemonBootstrapConfig, DaemonCliError, DaemonStartOutcome,
+    capabilities_commands::run_capabilities,
     command::{self, Command, Format},
     daemon_executable, daemon_health, daemon_paths,
     decision_commands::run_decision,
     dispatch_commands::run_dispatch,
     dsh_commands::run_dsh,
     failure::Failure,
-    harness_list, harness_switch,
+    harness_list, harness_switch, mcp_commands,
     plugin_commands::run_plugin_status,
     probe,
     recovery::{inspect_runtime, recover_runtime},
@@ -61,6 +62,16 @@ pub async fn run(command: Command, format: Format) -> Result<Outcome, Failure> {
                 kind: "harness",
                 body: reply.body,
                 success: reply.success,
+            })
+        }
+        Command::Mcp(options) => {
+            let body = tokio::task::spawn_blocking(move || mcp_commands::run(&options))
+                .await
+                .map_err(|source| Failure::with_source("cli_worker_failed", source))??;
+            Ok(Outcome::Data {
+                kind: "mcp",
+                body,
+                success: true,
             })
         }
         Command::Probe { report_path } => {
@@ -288,6 +299,10 @@ async fn run_control(command: CliCommand) -> Result<Value, DaemonCliError> {
         CliCommand::Plugins { project_root } => {
             let paths = paths(project_root).await?;
             run_plugin_status(&paths).await
+        }
+        CliCommand::Capabilities { project_root } => {
+            let paths = paths(project_root).await?;
+            run_capabilities(&paths).await
         }
         CliCommand::Terminal {
             project_root,

@@ -47,7 +47,7 @@ crates/vibemux_harness/            # AgentKind/LauncherKind/ProbeState + harness
 crates/vibemux_workflow/           # dual-track workflow contracts: TaskSpec validation, renderer, gates, broker rules, leases, optimizer (pure logic, no I/O; ADR 031)
 crates/vibemux_decision/           # decision port: questions, facts, answer validation, local rules, fallback resolver, config, records, peer wire (pure logic, no I/O; ADR 034)
 crates/vibemux_decision_peer/      # one-shot out-of-process decision peer: the only decision-API network client (TypeSafe Jev; ADR 034)
-crates/vibemux_store/              # SQLite migrations (schema 15: + harness projections, harness dispatch records, decision records, supervised-workflow records of ADRs 031/036-039, worker reports of ADR 057, and durable goal operations of ADR 074; lineage-guarded against unmerged schemas 11–14) + repositories (bundled)
+crates/vibemux_store/              # SQLite migrations (unified schema 16: main 1-9, chat 10-14 from PR #49, worker reports 15 from ADR 057, durable goal operations 16 from ADR 074; lineage-inspected before write) + repositories (bundled)
 crates/vibemux_platform/           # Windows/POSIX process, IPC, and process-tree containment primitives + launch trampoline logic
 crates/vibemux_a2a/                # official A2A Rust SDK adapter (loopback only)
 crates/vibemux_plugin_protocol/    # M4.0 Protobuf v1 wire + manifest (+ optional terminal observation payload)
@@ -112,9 +112,11 @@ MSRV is **Rust 1.92.0** (pinned in `rust-toolchain.toml`). Build with the pinned
 - Interactive terminal dashboard: `cargo run -p vibemux_frontend --bin vibemux_frontend_tui` (`--json`, `--theme <name>`; `j`/`k` select, `r` re-runs the read-only probe, `t` cycles themes, `c` snapshots, `q`/`Esc` exit)
 - Read-only multi-pane console (ADR 041/042, also `vibemuxctl ui`): `cargo run -p vibemux_frontend --bin vibemux_dashboard -- --project-root .` (`1`-`7` views incl. daemon Tasks/Daemon/Sessions/Decisions, `L` single/split/grid, `Tab` next pane, `z` zoom, `/` filter, `r` refresh, `t` theme; reads only content-free daemon state, never starts a daemon)
 - DSH terminal surface (ADR 032; needs an operator `.vibemux/dsh_session.json`): `cargo run -p vibemux_frontend --bin vibemux_dsh_tui -- --project-root .` (`--config`, `--theme`, `--print-config`; `Enter` sends, `Esc` cancels the turn, `Ctrl-F` searches the in-memory transcript, `Home`/`End` jump, `Ctrl-C` quits)
-- GUI (egui/eframe, opens a window): `cargo run -p vibemux_frontend --bin vibemux_frontend`
+- GUI (egui/eframe, opens a window; the `gui` feature is off by default): `cargo run -p vibemux_frontend --features gui --bin vibemux_frontend`
 - Desktop app (ADR 043, opens a window): build the UI first with `npm ci && npm run build` in `crates/vibemux_desktop/ui` (Node 22), then `cargo run -p vibemux_desktop`. Hot reload: `npm run dev` in the UI directory plus `cargo run --no-default-features -p vibemux_desktop` (the default `custom-protocol` feature makes plain `cargo run` load the bundled `ui/dist` assets)
 - Browser chat workspace (ADR 056; opens in a browser, not a Cargo crate): `npm ci` and `npm run dev` in `crates/vibemux_chat/web` (Node 22.22.0; loopback `127.0.0.1:5182`); `npm test` runs network-free tests, `npm run build` writes `dist/`
+- Managed build slot (ADR 057): `python scripts/build_storage.py run --slot core -- cargo check`; a bare `cargo build` builds `default-members` only, the GUI needs `--features gui`, and Web Push needs `--features push` ([guide](docs/guides/build_storage.md))
+- Cross-project local frame: `python scripts/verify_fused_harness_cloud.py --hub-root <hub-checkout> --vibemuxctl <slot>/target/debug/vibemuxctl [--hub-gates]` ([guide](docs/guides/cloud_harness_integration.md)); native Windows entry point: `scripts/verify_fused_harness_windows.ps1 -HubRoot <hub-checkout>`
 
 ### Daemon + harness surface (Windows, pre-alpha)
 
@@ -178,6 +180,8 @@ Task, plugin, and terminal observation (pre-alpha, needs control protocol v4 for
 ```powershell
 .\target\debug\vibemuxctl.exe tasks list [--after <task_id>] [--limit <limit>] --project-root .
 .\target\debug\vibemuxctl.exe tasks show <task_id> --project-root .
+.\target\debug\vibemuxctl.exe tasks events <task_id> [--after-sequence <n>] [--limit <limit>] --project-root .
+.\target\debug\vibemuxctl.exe capabilities --project-root .   # read-only v10 capability catalog (operations + runtime profiles)
 .\target\debug\vibemuxctl.exe plugins status --project-root .
 .\target\debug\vibemuxctl.exe terminal inspect <task_id> <run_id> --project-root .
 .\target\debug\vibemuxctl.exe terminal link <task_id> <run_id> --instance-id <id> --pane-id <pane_id> --project-root .

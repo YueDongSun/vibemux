@@ -1,10 +1,11 @@
 //! Authenticated loopback HTTP surface. Security middleware includes fallback/errors.
+#[cfg(feature = "push")]
+use crate::push::{PushService, PushSubscription};
 use crate::{
     console_poller::ConsoleState,
     control_bridge::SnapshotState,
     enrollment::{AttemptLimiter, EnrollmentStore},
     local_page::LocalPageAccess,
-    push::{PushService, PushSubscription},
 };
 use axum::{
     Json, Router,
@@ -37,10 +38,15 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("get", "/api/v1/tasks"),
     ("get", "/api/v1/tasks/{task_id}"),
     ("get", "/api/v1/console"),
-    ("get", "/api/v1/push/public_key"),
-    ("post", "/api/v1/push/subscriptions"),
     ("post", "/api/v1/enrollment"),
     ("post", "/api/v1/enrollment/create"),
+];
+
+/// Routes that exist only when the `push` feature is compiled in.
+#[cfg(feature = "push")]
+pub const PUSH_ROUTES: &[(&str, &str)] = &[
+    ("get", "/api/v1/push/public_key"),
+    ("post", "/api/v1/push/subscriptions"),
 ];
 
 struct HttpState {
@@ -50,6 +56,7 @@ struct HttpState {
     capacity: Arc<Semaphore>,
     enrollment: Mutex<EnrollmentStore>,
     enrollment_url: String,
+    #[cfg(feature = "push")]
     push: Arc<PushService>,
     local_page: Option<LocalPageAccess>,
 }
@@ -65,7 +72,7 @@ pub struct RouterSettings {
 pub fn build_router(
     snapshot_state: SnapshotState,
     console_state: ConsoleState,
-    push: Arc<PushService>,
+    #[cfg(feature = "push")] push: Arc<PushService>,
     settings: RouterSettings,
 ) -> Router {
     let RouterSettings {
@@ -80,14 +87,18 @@ pub fn build_router(
         capacity: Arc::new(Semaphore::new(MAX_HTTP_CONCURRENCY)),
         enrollment: Mutex::new(EnrollmentStore::default()),
         enrollment_url,
+        #[cfg(feature = "push")]
         push,
         local_page,
     });
     let service_routes = Router::new()
-        .route("/api/v1/push/public_key", get(public_key))
-        .route("/api/v1/push/subscriptions", post(subscribe))
         .route("/api/v1/enrollment", post(redeem))
-        .route("/api/v1/enrollment/create", post(invite))
+        .route("/api/v1/enrollment/create", post(invite));
+    #[cfg(feature = "push")]
+    let service_routes = service_routes
+        .route("/api/v1/push/public_key", get(public_key))
+        .route("/api/v1/push/subscriptions", post(subscribe));
+    let service_routes = service_routes
         .route("/openapi.json", get(openapi))
         .fallback(static_asset)
         .with_state(state.clone());
@@ -109,10 +120,10 @@ async fn authenticate(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    let local_page = state
-        .local_page
-        .as_ref()
-        .is_some_and(|access| access.permits(request.method(), request.uri(), request.headers()));
+    let local_page = state.local_page.as_ref().is_some_and(|access| {
+        access.permits(request.method(), request.uri(), request.headers())
+            || access.permits_local_data(request.uri(), request.headers())
+    });
     if !local_page && let Err((status, code)) = check_bearer(&state, &request) {
         return error(status, code);
     }
@@ -187,9 +198,11 @@ async fn security_headers(request: Request<Body>, next: Next) -> Response {
     response
 }
 
+#[cfg(feature = "push")]
 async fn public_key(State(state): State<Arc<HttpState>>) -> Json<serde_json::Value> {
     Json(serde_json::json!({"public_key":state.push.public_key()}))
 }
+#[cfg(feature = "push")]
 async fn subscribe(
     State(state): State<Arc<HttpState>>,
     payload: Result<Json<PushSubscription>, axum::extract::rejection::JsonRejection>,
@@ -326,8 +339,65 @@ fn asset_response(bytes: &'static [u8], mime: &'static str, request: &Request<Bo
     );
     response
 }
+/// The contract actually served: without the `push` feature the push routes
+/// are absent from the router, so the document must not advertise them.
+fn served_openapi_bytes() -> Result<Vec<u8>, &'static str> {
+    #[cfg(feature = "push")]
+    {
+        Ok(OPENAPI.as_bytes().to_vec())
+    }
+    #[cfg(not(feature = "push"))]
+    {
+        let mut document: serde_json::Value =
+            serde_json::from_str(OPENAPI).map_err(|_| "web_contract_invalid")?;
+        if let Some(paths) = document
+            .get_mut("paths")
+            .and_then(|paths| paths.as_object_mut())
+        {
+            paths.retain(|path, _| !path.starts_with("/api/v1/push/"));
+        }
+        serde_json::to_vec(&document).map_err(|_| "web_contract_invalid")
+    }
+}
+
 async fn openapi(request: Request<Body>) -> Response {
-    asset_response(OPENAPI.as_bytes(), "application/json", &request)
+    // Same ETag and caching behavior as a static asset, over bytes this
+    // build actually serves (the default build strips the push routes).
+    let bytes = match served_openapi_bytes() {
+        Ok(bytes) => bytes,
+        Err(code) => return error(StatusCode::INTERNAL_SERVER_ERROR, code),
+    };
+    let etag = format!("\"{}\"", URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes)));
+    let matches = request
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|header| header.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|candidate| {
+                let value = candidate
+                    .trim()
+                    .strip_prefix("W/")
+                    .unwrap_or(candidate.trim());
+                value == etag || value == "*"
+            })
+        });
+    let mut response = if matches {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        (
+            [(header::CONTENT_TYPE, "application/json")],
+            axum::body::Body::from(bytes),
+        )
+            .into_response()
+    };
+    if let Ok(etag) = HeaderValue::from_str(&etag) {
+        response.headers_mut().insert(header::ETAG, etag);
+    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    response
 }
 async fn static_asset(request: Request<Body>) -> Response {
     if request.method() != axum::http::Method::GET && request.method() != axum::http::Method::HEAD {
@@ -359,5 +429,41 @@ async fn static_asset(request: Request<Body>) -> Response {
             &request,
         ),
         None => error(StatusCode::NOT_FOUND, "web_asset_not_found"),
+    }
+}
+
+#[cfg(test)]
+mod openapi_tests {
+    use super::*;
+
+    #[cfg(not(feature = "push"))]
+    #[test]
+    fn a_default_build_never_advertises_push_routes() {
+        let document: serde_json::Value =
+            serde_json::from_slice(&served_openapi_bytes().expect("served contract"))
+                .expect("valid JSON");
+        let paths = document["paths"].as_object().expect("paths");
+        assert!(
+            paths.keys().all(|path| !path.starts_with("/api/v1/push/")),
+            "the default build must not advertise push routes"
+        );
+        assert!(
+            paths.contains_key("/api/v1/enrollment"),
+            "non-push routes stay advertised"
+        );
+    }
+
+    #[cfg(feature = "push")]
+    #[test]
+    fn a_push_build_serves_the_full_contract() {
+        let document: serde_json::Value =
+            serde_json::from_slice(&served_openapi_bytes().expect("served contract"))
+                .expect("valid JSON");
+        assert!(
+            document["paths"]
+                .as_object()
+                .expect("paths")
+                .contains_key("/api/v1/push/subscriptions")
+        );
     }
 }

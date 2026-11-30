@@ -20,12 +20,14 @@
   import {
     connection_summary,
     console_is_current,
+    console_views,
     type console_view_id,
     is_console_view,
     observed_at_for_view,
     view_for_key,
   } from './console_policy';
   import { snapshots_match } from './presentation_policy';
+  import Collaboration_view from './components/collaboration_view.svelte';
   import Daemon_view from './components/daemon_view.svelte';
   import Decisions_view from './components/decisions_view.svelte';
   import Sessions_view from './components/sessions_view.svelte';
@@ -37,6 +39,8 @@
 
   let token = $state('');
   let token_input = $state('');
+  let local_access = $state(false);
+  let probing_local = $state(false);
   let tasks = $state<task_status[]>([]);
   let selected_id = $state<string | null>(null);
   let selected_task = $state<task_status | null>(null);
@@ -59,7 +63,7 @@
 
   // Every callback belongs to one authentication generation. Aborting fetch is
   // a resource bound; checking ownership also handles already-settled responses.
-  type request_context = { generation: number; token: string; controller: AbortController };
+  type request_context = { generation: number; token: string; local: boolean; controller: AbortController };
   let auth_generation = 0;
   const active_requests = new Set<request_context>();
   let board_request: request_context | null = null;
@@ -70,6 +74,7 @@
   // redemption owner and is released by its own finalizer.
   let qr_request: request_context | null = null;
 
+  const authenticated = $derived(Boolean(token) || local_access);
   const shown_observed_at = $derived(
     observed_at_for_view(active_view, console_data?.observed_at, data_freshness?.observed_at),
   );
@@ -77,6 +82,7 @@
   onMount(() => {
     token = read_instance_token();
     token_input = token;
+    if (!token) void probe_local_access();
     const on_update = () => (update_available = true);
     window.addEventListener('vibemux:update_available', on_update);
     window.addEventListener('keydown', on_key);
@@ -88,11 +94,11 @@
     };
   });
 
-  // Depends on the token only. refresh_board reads and writes `busy`, so
-  // calling it tracked would re-run this effect after every refresh and
+  // Depends on authentication state only. refresh_board reads and writes `busy`,
+  // so calling it tracked would re-run this effect after every refresh and
   // turn the five-second poll into a tight loop.
   $effect(() => {
-    if (!token) {
+    if (!token && !local_access) {
       poll_paused = false;
       poll_failures = 0;
       return;
@@ -115,7 +121,7 @@
   });
 
   function on_key(event: KeyboardEvent): void {
-    if (!token || event.altKey || event.ctrlKey || event.metaKey) return;
+    if ((!token && !local_access) || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target;
     if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
     const view = view_for_key(event.key);
@@ -152,14 +158,24 @@
   }
 
   function begin_request(): request_context | null {
-    if (!token || enrollment_request) return null;
-    const request = { generation: auth_generation, token, controller: new AbortController() };
+    if ((!token && !local_access) || enrollment_request) return null;
+    const request = {
+      generation: auth_generation,
+      token,
+      local: local_access,
+      controller: new AbortController(),
+    };
     active_requests.add(request);
     return request;
   }
 
   function request_is_current(request: request_context): boolean {
-    return request.generation === auth_generation && request.token === token && !request.controller.signal.aborted;
+    return (
+      request.generation === auth_generation
+      && request.token === token
+      && request.local === local_access
+      && !request.controller.signal.aborted
+    );
   }
 
   function finish_request(request: request_context): void {
@@ -176,6 +192,8 @@
     const generation = invalidate_requests();
     token = '';
     token_input = '';
+    local_access = false;
+    probing_local = false;
     clear_daemon_views();
     health = null;
     clear_enrollment_image();
@@ -183,6 +201,34 @@
     enrollment_notice = '';
     error_message = '';
     return generation;
+  }
+
+  /**
+   * Checks whether this loopback server allows same-origin local data reads
+   * without a bearer token (`local_page_without_token: true`). Succeeds only
+   * on the bound loopback address; remote/tailnet hosts return 401 and stay on
+   * the token prompt cleanly without surfacing an error banner.
+   */
+  async function probe_local_access(): Promise<boolean> {
+    if (token || local_access || enrollment_request) return local_access;
+    const generation = auth_generation;
+    const controller = new AbortController();
+    const request: request_context = { generation, token: '', local: false, controller };
+    active_requests.add(request);
+    probing_local = true;
+    try {
+      const response = await load_health('', controller.signal);
+      if (generation !== auth_generation || token || controller.signal.aborted) return false;
+      health = response;
+      local_access = true;
+      error_message = '';
+      return true;
+    } catch {
+      return false;
+    } finally {
+      finish_request(request);
+      if (generation === auth_generation) probing_local = false;
+    }
   }
 
   async function install_token(next_token: string, notice = ''): Promise<void> {
@@ -400,7 +446,7 @@
 
   async function redeem_device_enrollment(): Promise<void> {
     const enrollment_token = enrollment_input.trim();
-    if (!token || !enrollment_token || enrollment_request) return;
+    if ((!token && !local_access) || !enrollment_token || enrollment_request) return;
     // Redemption rotates the bearer. Stop old polls before the server can
     // reject them, and do not start new ones until the exchange settles.
     invalidate_requests();
@@ -464,7 +510,7 @@
       <span><strong>VibeMux</strong><small>Read-only monitor</small></span>
     </a>
     <div class="header_actions">
-      {#if token}
+      {#if authenticated}
         <span
           class="connection_state"
           class:connected={health?.daemon?.healthy}
@@ -477,37 +523,48 @@
           <Icon name="refresh" size={14} spinning={busy} />
           <span>Refresh</span>
         </button>
-        <button class="quiet_button icon_action" type="button" onclick={() => void sign_out()}>
-          <Icon name="sign_out" size={14} />
-          <span>Sign out</span>
-        </button>
+        {#if token}
+          <button class="quiet_button icon_action" type="button" onclick={() => void sign_out()}>
+            <Icon name="sign_out" size={14} />
+            <span>Sign out</span>
+          </button>
+        {:else}
+          <button class="quiet_button icon_action" type="button" onclick={() => void sign_out()}>
+            <Icon name="sign_out" size={14} />
+            <span>Use token</span>
+          </button>
+        {/if}
       {/if}
     </div>
   </header>
 
   <main>
-    {#if !token}
+    {#if !authenticated}
       <section class="welcome_panel panel">
         <p class="eyebrow">Private instance</p>
         <h1>Monitor your VibeMux runs.</h1>
-        <p class="lead">Enter the instance token of this <span class="mono">vibemux_web</span> process. The page keeps it for this browser tab only.</p>
-        <form class="token_form" onsubmit={(event) => { event.preventDefault(); void use_token(); }}>
-          <label for="instance_token">Instance bearer token</label>
-          <div class="token_controls">
-            <input id="instance_token" bind:value={token_input} type="password" autocomplete="off" spellcheck="false" />
-            <button class="primary_button" type="submit">Connect</button>
-          </div>
-        </form>
-        <p class="bootstrap_note">
-          Every data request sends this token. By default the page, its scripts, and enrollment also require it, so the page loads only through an authenticated browser bootstrap. With <span class="mono">local_page_without_token</span> on, a browser on this computer can load the page itself at the loopback address; the data still needs the token. A QR code cannot bootstrap an ordinary phone browser.
-        </p>
+        {#if probing_local}
+          <p class="lead">Connecting to the local VibeMux monitor…</p>
+        {:else}
+          <p class="lead">Enter the instance token of this <span class="mono">vibemux_web</span> process. The page keeps it for this browser tab only.</p>
+          <form class="token_form" onsubmit={(event) => { event.preventDefault(); void use_token(); }}>
+            <label for="instance_token">Instance bearer token</label>
+            <div class="token_controls">
+              <input id="instance_token" bind:value={token_input} type="password" autocomplete="off" spellcheck="false" />
+              <button class="primary_button" type="submit">Connect</button>
+            </div>
+          </form>
+          <p class="bootstrap_note">
+            With <span class="mono">local_page_without_token</span> enabled, opening this page on the bound loopback address connects automatically without a token. Remote or tailnet hosts still require the instance bearer token.
+          </p>
+        {/if}
       </section>
     {:else}
       <section class="dashboard_intro">
         <div>
           <p class="eyebrow">Project activity</p>
           <h1>Your VibeMux monitor</h1>
-          <p class="lead">Read-only status from the local VibeMux daemon. Refreshes every five seconds. Keys 1–5 switch views and R refreshes.</p>
+          <p class="lead">Read-only status from the local VibeMux daemon. Refreshes every five seconds. Keys 1–{console_views.length} switch views and R refreshes.</p>
         </div>
         <div class="intro_badges">
           <span class="metric_badge"><strong>{tasks.length}</strong> tasks</span>
@@ -522,12 +579,12 @@
           <strong>{console_data.stale ? 'These views are not current: the last refresh failed or came from the browser cache.' : connection_summary(console_data.connection)}</strong>
         </div>
       {/if}
-      {#if active_view === 'tasks' && (data_freshness?.stale || detail_freshness?.stale || health?.stale)}
+      {#if (active_view === 'tasks' || active_view === 'collaborate') && (data_freshness?.stale || detail_freshness?.stale || health?.stale)}
         <div class="stale_banner" role="status">
           <strong>Status is stale or unavailable.</strong> Task titles stay hidden until a fresh daemon response arrives.
         </div>
       {/if}
-      {#if active_view === 'tasks' && !data_freshness?.stale && tasks_page_truncated}
+      {#if (active_view === 'tasks' || active_view === 'collaborate') && !data_freshness?.stale && tasks_page_truncated}
         <div class="stale_banner" role="status">
           <strong>Task list is bounded.</strong> The board shows the available snapshot page.
         </div>
@@ -545,6 +602,15 @@
           <Task_board tasks={tasks} selected_id={selected_id} freshness={data_freshness} on_select={(task_id) => void select_task(task_id)} />
           <Task_detail task={selected_task} activity={selected_activity} freshness={detail_freshness} />
         </div>
+      {:else if active_view === 'collaborate'}
+        <Collaboration_view
+          tasks={tasks}
+          selected_task={selected_task}
+          selected_activity={selected_activity}
+          freshness={detail_freshness ?? data_freshness}
+          console_data={console_data}
+          on_select={(task_id) => void select_task(task_id)}
+        />
       {:else if active_view === 'daemon'}
         <Daemon_view console_data={console_data} />
       {:else if active_view === 'sessions'}

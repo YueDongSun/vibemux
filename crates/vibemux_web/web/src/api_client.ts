@@ -175,11 +175,12 @@ export class api_error extends Error {
 }
 
 async function request_json<T>(path: string, token: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
   const response = await fetch(path, {
     ...init,
     headers: {
-      Accept: 'application/json',
-      Authorization: `Bearer ${token}`,
+      ...headers,
       ...init?.headers,
     },
     cache: 'no-store',

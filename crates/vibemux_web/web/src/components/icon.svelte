@@ -2,6 +2,7 @@
   export type icon_name =
     | 'brand'
     | 'tasks'
+    | 'collaborate'
     | 'daemon'
     | 'sessions'
     | 'decisions'
@@ -48,6 +49,11 @@
     {#if name === 'tasks'}
       <rect x="3" y="3.5" width="14" height="13" rx="2.5" />
       <path d="M6.5 8h7M6.5 11.8h4.5" />
+    {:else if name === 'collaborate'}
+      <circle cx="5" cy="10" r="2.1" />
+      <circle cx="15" cy="5.5" r="2.1" />
+      <circle cx="15" cy="14.5" r="2.1" />
+      <path d="M6.9 9.1L13.1 6.4M6.9 10.9L13.1 13.6" />
     {:else if name === 'daemon'}
       <path d="M2.5 10.5h3.2l2-5 2.7 9.5 2.1-5.5 1.3 1h3.7" />
     {:else if name === 'sessions'}

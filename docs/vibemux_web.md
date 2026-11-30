@@ -5,20 +5,26 @@ authenticated daemon control IPC and serves a bounded status board on loopback.
 The web process does not start the daemon, open SQLite, write canonical state,
 attach terminals, cancel runs, approve tools, or change Git state.
 
-The board has five views, switched with tabs or the number keys `1` to `5`
+The board has six views, switched with tabs or the number keys `1` to `6`
 (`R` refreshes):
 
 | Key | View | Shows |
 |---|---|---|
 | `1` | Tasks | task list; the selected task's runs, latest events, and artifacts |
-| `2` | Daemon | health and writer queue, plugins, harness dispatch routes |
-| `3` | Sessions | DSH session status, dual-track workflow slots |
-| `4` | Decisions | recorded decision-routing decisions |
-| `5` | Device | push notification subscription and device enrollment |
+| `2` | Collaborate | read-only Flow graph and procedural Office of the same task, run, and harness records; worktree nodes and `isolated_in` edges only when a run payload carries `worktree_id` (the current API omits it) |
+| `3` | Daemon | health and writer queue, plugins, harness dispatch routes |
+| `4` | Sessions | DSH session status, dual-track workflow slots |
+| `5` | Decisions | recorded decision-routing decisions |
+| `6` | Device | push notification subscription and device enrollment |
 
-Views 2 to 4 are the daemon views of the terminal console (ADR 042) with the
-same content-free fields. Every view is read-only: none can start a probe,
-dispatch, DSH session, workflow, or decision.
+Views 3 to 5 are the daemon views of the terminal console (ADR 042) with the
+same content-free fields. The Collaborate projection contains only ids, harness
+names, statuses, and sequence numbers: it never carries a task title, prompt,
+event body, artifact digest, or filesystem path, and selection only opens the
+existing task detail. Worktree nodes and the `isolated_in` edge stay dormant
+until a run payload supplies `worktree_id`; the current API does not send that
+field. Every view is read-only: none can start a probe, dispatch, DSH session,
+workflow, or decision.
 
 The implementation is pre-alpha. Local automated checks and live-device,
 tailnet, and release qualification are separate gates; see `PROGRESS.md`.
@@ -86,6 +92,26 @@ ACL policy (current user, SYSTEM, and Administrators; no other principals); on
 POSIX private files and directories require current-user ownership and modes
 600/700. Existing insecure directories fail closed rather than being adopted.
 
+### Launch from Finder on macOS
+
+Open **VibeMux WebUI** and select the project. An explicit `VIBEMUX_PROJECT`
+or `VIBEMUX_WORKSPACE` environment variable selects a folder directly. The
+launcher reads existing project settings and starts the bundled web service.
+It opens the listener address reported by that child after a successful bind.
+Quitting the app interrupts its own web child and waits for shutdown. The
+project daemon keeps its independent lifecycle.
+
+For a new project, the app asks before enabling local page mode on
+`127.0.0.1:8420`. It stores a separate random 256-bit token for each canonical
+project path in a user-owned `~/Library/Application Support/VibeMux WebUI/Tokens`
+directory with mode 0700. Token files use mode 0600. The new project config
+contains only the file reference. Existing protected projects keep their auth
+policy and need the authenticated browser described below. A legacy config that
+references a missing `VIBEMUX_WEB_TOKEN` prompts before creating a private
+replacement. Rotating an existing instance token signs out enrolled devices.
+The launcher passes the operator's process environment to the bundled tools
+so configured secret references and harnesses retain their usual resolution.
+
 ## Authentication and enrollment
 
 **By default every HTTP route requires the instance bearer**, including HTML,
@@ -101,31 +127,46 @@ qualify an operator's actual bootstrap mechanism.
 ### Local page mode
 
 `"local_page_without_token": true` lets an ordinary browser on the same
-computer open the board, for local testing. The process then serves the page
-and its static assets (HTML, JS, CSS, manifest, icons) without the bearer, but
-only to `GET` and `HEAD` requests whose `Host` header (or HTTP/2 authority)
-names the bound listener literally: `127.0.0.1:<port>` or `localhost:<port>`
-for a `127.0.0.1` bind, `[::1]:<port>` or `localhost:<port>` for `::1`.
-Everything under `/api/`, `/openapi.json`, and the service worker script
-`/sw.js` still require the bearer. The page holds no daemon data until the
-operator pastes the token into it; it keeps the token in tab-scoped
-`sessionStorage`. Token-free page loads do not count toward the
-failed-attempt limit.
+computer load the board and read its data, for local testing. The process
+then serves the page, its static assets (HTML, JS, CSS, manifest, icons),
+the data API under `/api/`, `/openapi.json`, and the service-worker script
+`/sw.js` without the bearer. The request must name the bound listener
+literally in its `Host` header (or HTTP/2 or absolute-form authority):
+`127.0.0.1:<port>` or `localhost:<port>` for a `127.0.0.1` bind,
+`[::1]:<port>` or `localhost:<port>` for `::1`. For the data API, the
+OpenAPI document, and the service worker, the request must also carry no
+cross-site signal: a missing `Sec-Fetch-Site` or `Origin` is accepted,
+`Sec-Fetch-Site` may be `same-origin` or `none`, and a present `Origin`
+must name the loopback listener. Non-canonical paths (percent-encoding,
+`//`, `/./`, `/../`) do not qualify. Every other request still requires
+the instance bearer on every route: another `Host` such as a tailnet name
+or a phone's remote address, a cross-site or `same-site` request, or a
+request with no usable listener name. The exception covers every method,
+including the POST routes that write only web-local enrollment and push
+state. Token-free requests do not count toward the failed-attempt limit.
+The ADR 033 amendment of 2026-11-17 extended this from the page to the
+data API, OpenAPI document, and service worker; on load, the page probes
+`/api/v1/health` without a bearer header and opens directly into the
+live monitor when the loopback listener accepts same-origin local reads,
+falling back to the token prompt on remote or strict listeners.
 
-Because the browser fetches `/sw.js` without the bearer, a page opened this
-way does not install the service worker: there is no offline cache and no
-push in this mode. That is deliberate. An installed worker serves its
-precached page without asking the server, so a worker installed through the
-token-free page would keep showing the page after the mode is turned off.
-Without it, turning the mode off takes effect on the next page load.
+Because `/sw.js` is now served without the bearer in this mode, the page
+installs the service worker like any other page: the precached shell stays
+available offline, and a worker installed this way can keep serving that
+shell after the mode is turned off. API responses are cached only for
+requests that carry an `Authorization` header, so token-free local data is
+never written to the offline cache and data access still ends when the
+mode is turned off. Service-worker updates still require an explicit
+prompt action.
 
 The `Host` check also turns away DNS-rebinding pages and requests forwarded
 under another name. A reverse proxy that rewrites `Host` to the loopback
-address, however, would publish the page itself without a token. Whether
-`tailscale serve` does so has not been tested, so keep this mode off on a
-port you publish to a tailnet. The setting is off unless the config sets it,
-and a non-loopback bind is rejected as before. This mode was added by operator
-decision on 2026-10-22 (ADR 033 note).
+address, however, would publish the page and its data without a token.
+Whether `tailscale serve` does so has not been tested, so keep this mode
+off on a port you publish to a tailnet. The setting is off unless the
+config sets it, and a non-loopback bind is rejected as before. The page
+mode was added by operator decision on 2026-10-22 (ADR 033 note), and the
+data-API exception on 2026-11-17.
 
 ### Enrollment
 
@@ -267,7 +308,8 @@ Stored VAPID keys, the browser-facing public key, and the encrypted payload
 are unchanged; the VAPID token carries exactly `aud`, `exp`, and `sub`.
 
 Version 0.2.0 adds the console sections route, task events and artifacts on
-the task detail route, the five-view board, and the opt-in local page mode.
+the task detail route, the opt-in local page mode, and the board (five views
+when 0.2.0 shipped; six since the 2026-11-17 Collaborate view).
 It needs the `vibemux_harness` workspace crate for the dispatch route type and
 adds no third-party dependency.
 

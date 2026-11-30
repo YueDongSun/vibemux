@@ -121,7 +121,7 @@ See [docs/architecture.md §External A2A transport policy](docs/architecture.md#
 | Windows-first product path | `PARTIAL` | README, platform docs, Windows CI, protected control runtime | Native daemon lifecycle and the declared ACL boundary have evidence; live WezTerm/ConPTY multi-harness operation is not implemented |
 | Rust workspace and canonical domain/event core | `PARTIAL` | root `Cargo.toml`, `vibemux_types`, `vibemux_events` | Rust 2024/MSRV workspace, typed IDs, state machines, events, and property tests exist; tracing and public compatibility policy remain incomplete |
 | Rust SQLite store and single-writer daemon | `VERIFIED` | `vibemux_store`, `vibemuxd`, `vibemux_cli`, `vibemux_platform` | M3 is implemented within scope: migrations/WAL, atomic state+event, replay/idempotency, bounded writer, authenticated IPC, lifecycle, explicit recovery, and Windows protected runtime |
-| Rust CLI | `PARTIAL` | `vibemuxctl daemon` with `start`, `health`, `inspect`, `recover`, or `stop`; `vibemuxctl harnesses`, `switch`, `dispatch`, `decide`, and `decisions`; the unified `status`, `workspace status`, `probe`, `ui`, and standalone `harness` commands with `--format auto|text|json` (ADR 041) | Lifecycle, harness registry, one-shot harness dispatch, advisory decision commands, the read-only workspace/probe/dashboard views, read-only `tasks list`/`show` and `plugins status`, and observation-only `terminal inspect`/`link`/`focus`/`unlink` exist, with `scripts/install_local_tools.ps1` to install the release binaries together; standalone task creation and `send` (pane input) have no Rust equivalent |
+| Rust CLI | `PARTIAL` | `vibemuxctl daemon` with `start`, `health`, `inspect`, `recover`, or `stop`; `vibemuxctl harnesses`, `switch`, `dispatch`, `decide`, and `decisions`; the unified `status`, `workspace status`, `probe`, `ui`, and standalone `harness` commands with `--format auto|text|json` (ADR 041); and `mcp install|status|doctor` for the desktop client configuration | Lifecycle, harness registry, one-shot harness dispatch, advisory decision commands, the read-only workspace/probe/dashboard views, read-only `tasks list`/`show` and `plugins status`, observation-only `terminal inspect`/`link`/`focus`/`unlink`, and `mcp install|status|doctor` (which read or write the Claude Desktop JSON configuration only; no daemon, MCP host, or model request starts) exist, with `scripts/install_local_tools.ps1` to install the release binaries together; standalone task creation and `send` (pane input) have no Rust equivalent |
 | Plugin protocol v1 foundation | `VERIFIED` | `vibemux_plugin_protocol`, checked-in Protobuf/TOML fixtures | M4.0 is verified as an isolated private pre-alpha wire/manifest/negotiation/lifecycle foundation; it does not spawn or mutate state |
 | Plugin process supervisor foundation | `VERIFIED` | `vibemux_plugin_supervisor`, real mock-child process tests | M4.1 is verified as an isolated supervisor foundation with bounded channels, deadlines, cancellation, heartbeat, stderr cap, shutdown, and crash containment |
 | Daemon-owned plugin registry and read-only status | `VERIFIED` | `vibemuxd::plugin_registry`, explicit startup config, IPC v2 `plugin_status` | Native Windows real mock-child/standalone-daemon evidence; lifetime budgets/backoff/quarantine; no writable plugin API, operator recovery, SDK, vendor plugin, or Task/Run routing |
@@ -7924,3 +7924,783 @@ Commands, result meanings and remaining gates are recorded in
 [the validation record](docs/evidence/durable_goal_operations_validation.md).
 The two existing supervisor/ledger migration fixtures were also updated for
 schema 15 and their focused reopen/migration checks passed (1/1 each).
+
+### 2026-11-12 — Managed build storage, low-disk profiles, and split GUI/push features
+
+- Base: `main` at `a06a8c7`. The checkout held a 55 GiB `target` directory;
+  the root workspace had no `default-members` or profile overrides;
+  `vibemux_cli` pulled egui/eframe through `vibemux_frontend`; `vibemux_web`
+  always compiled `ece`, vendored OpenSSL, and `p256`; CI's
+  `dependency_policy` job failed on RUSTSEC-2026-0486 because the workspace
+  pinned `rustix = 1.1.4`.
+- Added `scripts/build_storage.py` with `inventory`, `run`, `plan-clean`, and
+  `apply-clean`; fixed reusable slots, OS advisory build/slot leases, a
+  per-slot budget, a filesystem reserve floor, process-tree termination, and
+  JSON measurements/plans. Only an idle, registered, task-owned slot
+  `target` can be planned for deletion, and `apply-clean` re-verifies the
+  path and lease before deleting. Unknown ownership is reported, never
+  claimed.
+- Added repository-wide `dev`/`test` profiles with line-tables-only debug
+  info, no incremental caches, and no dependency debug info; added a
+  `debugging` profile. Debug assertions and overflow checks are unchanged.
+- Added `default-members` for `vibemux_cli`, `vibemuxd`, `vibemux_probe`, and
+  `vibemux_mcp`. The frontend GUI is now the opt-in `gui` feature (modules,
+  binaries, and `tests/supervisor_ui.rs` are gated); Web Push is the opt-in
+  `push` feature (modules, routes, startup service, `http_contract` test,
+  and a `/api/v1/health` `push` flag).
+- Bumped `rustix` to `1.1.6` in the workspace pin and lockfile
+  (RUSTSEC-2026-0486).
+- MCP lifecycle fixture diagnostics now preserve the fixed shutdown stage
+  and the owner's real error instead of an opaque `assert!(unwrap().is_ok())`
+  panic.
+- Executed on macOS 15.6 (arm64), Rust 1.92.0, managed slot with the low-disk
+  profiles: `cargo check -p vibemux_frontend -p vibemux_cli` cold **46.7 s**;
+  `cargo check -p vibemux_frontend --features gui --all-targets` **24.2 s**;
+  `cargo check -p vibemux_web --all-targets` **14.7 s**;
+  `cargo test -p vibemux_mcp --features test_helpers --test lifecycle`
+  **22 passed / 0 failed**; `cargo test -p vibemux_harness -p
+  vibemux_harness_native --all-features` passed; `cargo test -p vibemux_web`
+  **27 passed** (push targets skipped) and `--features push` **56 passed**,
+  including 9 `http_contract` cases; `cargo metadata --locked` passed.
+- Dependency evidence: `cargo tree -p vibemux_cli` contains no
+  egui/eframe/winit/Tauri; `cargo tree -p vibemux_web` (default) contains no
+  ece/openssl/p256, while `--features push` contains them.
+- Scope and limits: no daemon, control protocol, store schema, or canonical
+  state change. Windows slot/junction/taskkill behavior and the full
+  workspace gate were not executed on this host; the Windows acceptance
+  script remains the follow-up.
+
+### 2026-11-12 — Cross-project verification frame and Hub macOS path repair
+
+- Base: the build-storage commit `2aa79d6` on
+  `feat/cloud-harness-framework`; Hub at `codex/work_cloud_v0_2_0`.
+- Added `scripts/verify_fused_harness_cloud.py`. It runs a real daemon on a
+  task-owned fixture Git project, imports the real Hub
+  `local/adapters/vibemux.mjs` by absolute path, performs authenticated
+  `health`/`frontend_tasks`, and checks unknown-operation and unknown-version
+  rejection (C01). It also checks the CLI/web dependency boundaries (A1),
+  managed storage inventory (A2), and optionally the Hub gates
+  (HUB-GATES). C02–C15 are emitted as `not_run` with exact missing
+  capabilities. No provider token or model call is read.
+- Added `scripts/verify_fused_harness_windows.ps1`: Windows prerequisite
+  checks, managed-slot build of daemon/CLI/probe/trampoline, Windows-only
+  crate tests, the cross-project frame, an explicit live-vendor refusal, and
+  a JSON summary. It was not executed on this macOS host.
+- Hub repair on branch `fix/macos-state-path-ancestor-links`, commit
+  `0d24222`: the session store and device client canonicalize the existing
+  prefix of a state root (macOS `/var` → `/private/var`) while still
+  refusing a symlinked root, managed child, or Windows junction. Two
+  integration export tests compare against the canonical root.
+- Executed on macOS 15.6 (arm64), Node 26.13.0:
+  `verify_fused_harness_cloud.py` C01/A1/A2/HUB-GATES **passed**; C01
+  observed descriptor v10, `health.healthy=true`, `check=connected`, and the
+  two stable Hub rejections. Hub `npm run check` passed; `npm test` **2026
+  passed / 0 failed / 2 skipped** (baseline before the Hub fix: 33 failing
+  local tests); `npm run verify:artifacts` passed.
+- Full workspace gate on the integrated candidate:
+  `cargo clippy --locked --workspace --all-targets --all-features -- -D
+  warnings` passed in 49 s; `cargo test --locked --workspace --all-features`
+  passed **1708 tests, 0 failed, 2 ignored across 151 test targets**
+  (638.9 s cold, 493.7 s warm after the capability increment); `cargo deny check` reported advisories, bans,
+  licenses, and sources ok. The managed core slot held 14.1 GB after this
+  scope (including the Tauri desktop build).
+- Build comparison (same source, `cargo check -p vibemux_cli`, empty target
+  each): old debug/incremental profile **42.6 s / 737 MiB**; low-disk
+  profile **51.1 s / 478 MiB** (−35% disk, +20% cold time); warm 2.2 s
+  both. Managed `core` slot after the full local scope: 4.5 GB. Owned
+  cleanup of the two comparison slots freed 1.23 GB.
+- Limits: no Hub goal submission, planning profile, worker, migration,
+  AAG, Fusion, or native UI case ran. Windows execution and live vendor
+  calls remain separate acceptance items.
+
+### 2026-11-12 — Additive v10 capability discovery (ADR 058)
+
+- Base: `feat/cloud-harness-framework` at `8cedcee`. The Hub could not
+  decide which VibeMux operations were available without encoding a fixed
+  revision list, and the control enum had no machine-readable registry.
+- Design constraint found during the review: `ControlClient::from_descriptor`
+  refuses any descriptor version the client does not know, and
+  `ControlDescriptor` is `deny_unknown_fields`, so a v11 stamp or an extra
+  descriptor field would disconnect every shipped v1-v10 client. The
+  capability operation is therefore **additive at v10**; the descriptor and
+  accepted request range are unchanged.
+- VibeMux: `ControlOperation::ALL` plus `wire_name`, `is_mutating`, and
+  `handler_group` form the single registry; `Capabilities` is added before
+  `Shutdown`; `ControlPayload::Capabilities` carries a content-free
+  `CapabilityCatalog` (schema version, `vibemux.control.v10`, operations, and
+  per-harness runtimes); `ControlClient::capabilities()` and the daemon
+  dispatch arm are wired; `vibemuxctl capabilities` is a new read-only verb
+  with `control_capabilities_unavailable` for a pre-operation daemon.
+- Hub: `local/adapters/vibemux.mjs` adds `capabilities` to the read allowlist
+  with minimum v10, uses the descriptor version for that operation while
+  keeping the legacy v5 cap for the old reads, validates the catalog as a
+  closed record (unknown family, unknown fields, duplicate names, unsupported
+  enablement all fail), and provides `try_read_vibemux_capabilities` that
+  returns `null` only for the precise "daemon predates the operation"
+  conditions. The read surface and MCP expose `vibemux_capabilities` /
+  `capabilities` with `discovery: capabilities | legacy | unconfigured`.
+- Tests added: daemon registry/catalog/content-free/dispatch (4),
+  CLI parse/help/missing-daemon, Hub adapter version/fallback/shape (5), Hub
+  read-surface states (1), MCP tool list and invocation.
+- Executed on macOS 15.6: `cargo test -p vibemuxd --all-features
+  capabilities` 4 passed; `cargo test -p vibemux_cli --all-features` 70 unit
+  + 12 integration passed; `cargo clippy -p vibemuxd -p vibemux_cli
+  --all-targets --all-features -D warnings` passed; Hub
+  `node --test tests/vibemux.test.mjs tests/mcp.test.mjs` 45 passed.
+- Limits: no live qualification is claimed (`qualified_actions` is empty);
+  C02+ still `not_run`; the descriptor remains v10 until a coordinated
+  cutover is planned.
+
+### 2026-11-12 — C11-SLOTS and concurrent slot-owner registration fix
+
+- Added the `C11-SLOTS` verification case: two owned Git worktrees run
+  managed builds concurrently against one slot with `max-active=1`; the case
+  asserts child non-overlap, both task ids recorded in the slot owner, the
+  slot returning to idle, and owned cleanup removing only
+  `slots/c11/target`.
+- The first run exposed a real race in `build_storage.py`: concurrent
+  registrations of the same slot wrote the same `owner.json.tmp` path, so one
+  process failed and the other task id was dropped. Registration is now
+  serialized by a slot-local `.owner.lock` lease, and the temporary manifest
+  name includes the pid and a monotonic counter. A threaded regression test
+  registers eight task ids and asserts all survive.
+- Executed on macOS 15.6: `pytest tests/test_build_storage.py` 12 passed;
+  `C11-SLOTS` passed (two worktrees serialized; ownership and cleanup
+  verified); ruff/mypy clean.
+- Limits: the worker/candidate merge half of C11 remains `not_run`; it needs
+  the workflow candidate path.
+
+### 2026-11-12 — Store lineage recognition (C13)
+
+- Problem found while mapping the history: `MAX(schema_migrations.version)` is
+  not a lineage identity. PR #52 and PR #49 both registered version 10 for
+  different DDL, the Python reference store uses the same `schema_migrations`
+  table with a different `events` shape, and a marker alone cannot prove that
+  the required objects exist (a v9 marker with dropped tables opened fine).
+- Added `crates/vibemux_store/src/lineage.rs`: `SchemaLineage`, a
+  `SchemaInspection` (found version, applied versions, table set, missing
+  required objects), and `inspect_database`, which opens a database
+  read-only.
+- `SqliteStore::open` now classifies before writing anything. A recognized but
+  unsupported lineage (reports schema 10, chat schema 10-14) fails with
+  `store_known_lineage`, a foreign Python store with
+  `store_unsupported_database`, a future marker with `store_newer_schema`, and
+  a current marker with missing objects with `store_schema_incomplete`; each
+  leaves the database unchanged. A current or older Rust layout continues
+  through the forward migrations and is verified afterwards.
+- Added the `C13-LINEAGE` verification case, which runs the lineage tests in a
+  managed slot; it reuses an existing managed root through
+  `--build-state-root` so no second target tree is created.
+- Executed on macOS 15.6: `cargo test -p vibemux_store --all-features`
+  passed (144 tests, including 5 new lineage tests); `C13-LINEAGE` passed;
+  ruff/mypy clean.
+- Limits: the forward merge of the recognized layouts into one current schema
+  is not implemented; C13 keeps that part `not_run` with the exact reason.
+
+### 2026-11-12 — Paged task events and the Hub cursor consumer (C04)
+
+- Added the additive v10 `frontend_events` read: `FrontendEventsQuery`
+  (`task_id`, `after_sequence`, `limit`) returns one oldest-first page with
+  `next_after_sequence`, `has_more`, and the task's retained
+  `earliest_sequence`/`latest_sequence`. The cursor is the canonical event
+  sequence; a task-scoped stream may skip numbers when other tasks'
+  events interleave, so completeness is decided by the cursor and the
+  retention floor, never by consecutive arithmetic.
+- VibeMux: store paging (`SqliteStore::frontend_events`), writer request,
+  control operation/dispatch/client, and `vibemuxctl tasks events <task_id>
+  [--after-sequence <n>] [--limit <n>]`.
+- Hub: `read_vibemux_events` validates the page as a closed record (ascending
+  unique sequences, exact next cursor, bounded timestamps), the read surface
+  exposes `events()`, and `events_resynchronize_required` reports when the
+  cursor fell behind the retained floor. The legacy reads keep the v5 cap;
+  the paged read uses the descriptor version and requires v10+.
+- Added the `C04-EVENTS` verification case (store + control + Hub consumer in
+  one managed slot).
+- Executed on macOS 15.6: store frontend tests 9 passed, control paged-read
+  test passed, CLI event parser test passed, Hub adapter suite 34 passed;
+  full store/daemon/CLI suites passed; Hub `npm test` 2036 passed, 0 failed,
+  2 skipped; clippy `-D warnings` passed.
+- Limits: full Hub projection pagination across the live UI is not
+  implemented; C04 keeps that part `not_run` with the exact reason.
+
+### 2026-11-12 — Daemon restart over the same store (C07)
+
+- Added `C07-RESTART`: start the real daemon on a fixture project, read
+  health plus the 48-operation capability catalog, stop it, start it again,
+  and assert a new pid, the same health/capability results, and the same
+  store inode. This exercises the lineage/open path with an existing database
+  rather than a fresh one and confirms the daemon reopens instead of
+  recreating the store.
+- Executed on macOS 15.6: `C07-RESTART` passed; the combined frame
+  (`C01`, `A1`, `A2`, `C04-EVENTS`, `C07-RESTART`, `C11-SLOTS`,
+  `C13-LINEAGE`, `HUB-GATES`) passed all eight cases.
+- Limits: Hub restart recovery of suspended/interrupted tasks is not
+  implemented; C07 keeps that part `not_run`.
+
+### 2026-11-12 — C06 wrong candidate rejected by the independent verifier
+
+- Added `c06_wrong_candidate_is_rejected_by_the_independent_verifier` and
+  `c06_good_candidate_is_accepted_by_the_same_verifier` to
+  `crates/vibemuxd/tests/workflow_gates.rs`. Both start the existing fixture:
+  a real in-process daemon, real store, real Git worktrees, a writable
+  fixture worker, and the trusted TaskBoard `store` suite.
+- The wrong-candidate run writes the `blank_title_accepted` mutant while the
+  reviewer deliberately returns `pass` and the policy allows zero repairs.
+  Assertions: candidate admitted with `origin=fixture_worker`; independent
+  reviewer route/harness; verification receipt for that candidate digest with
+  `status=failed` and `tests_failed>0`; `subject_unchanged` and
+  `candidate_unchanged`; no accepted candidate, no integration receipt, clean
+  checkout, terminal `task_repairs_exhausted`. The positive control accepts
+  the good candidate through the same worker and suite.
+- The `C06` verification case runs both tests in the managed `verify` slot and
+  reports the new `actual_daemon_fixture_worker_verifier` evidence class.
+- Executed on macOS 15.6: the full `workflow_gates` file passed 6/6 and the
+  C06 case passed.
+- Limits: a stock `vibemuxd` still cannot run a fixture worker (the fixture
+  guard is deliberately test-only); C06's out-of-process half keeps that
+  explicit condition.
+
+
+### 2026-11-12 — Offline Fusion benchmark contracts (C14)
+
+- Ported the `codex/copilot-fusion-benchmarks` example into
+  `vibemux_harness_native`: the plan/live entry point, the cases/config/
+  evidence/workflow modules, and the six disabled `examples/harness/fusion`
+  templates. The port adapts one sha2 0.11 detail (hex encoding of a digest)
+  and adds `time` as a dev-dependency; it introduces no new package.
+- The example keeps `--plan` as the default and requires
+  `--execute-live <config> <new-output-dir>` before any vendor launch. All
+  shipped templates disable execution. Evidence is a task-owned append-only
+  JSON file, not canonical state.
+- `cargo test -p vibemux_harness_native --example fusion_benchmark` passed
+  14 contract tests (configuration independence, bounded labels, hostile
+  candidate containment, completion rules, review bounds, scoring boundaries,
+  append-only evidence, and the default plan not counting as execution
+  evidence). Clippy `-D warnings` passed.
+- The `C14` verification case runs the suite in the managed `verify` slot and
+  reports `offline_fusion_contracts`.
+- Limits: no live Fusion measurement exists; the live path stays opt-in and
+  unverified.
+
+
+### 2026-11-13 — C09 skill refs and C11 two-worker integration
+
+- Hub: added `local/rd/skill_refs.mjs`. A skill ref names an allowlisted
+  absolute root and a relative path; the resolver rejects escapes, absolute
+  paths, dot segments, backslashes, symlinks, hardlinks, non-UTF-8 content,
+  empty/oversized files, duplicate ids, unknown roots, and excessive totals.
+  The resolved entry carries the exact SHA-256 and text; `build_context_bundle`
+  emits the versioned context bundle with `execution_authority: none` and a
+  byte budget. Six `node --test` cases cover the resolution and refusals.
+- `C09` runs those tests and reports `skill_ref_resolution`.
+- `C11-MERGE` runs the existing two-worker `workflow_cooperate` tests: two
+  workers build in isolated worktrees, review, and integrate through the
+  scoped workflow path (2 tests, ~45 s), reporting
+  `actual_daemon_two_worker_integration`.
+- Executed on macOS 15.6: skill tests 6/6; workflow_cooperate 2/2; both frame
+  cases passed.
+- Limits: the Hub planning path does not yet consume resolved skills; C09
+  keeps that explicit condition. C11 now has both halves covered by
+  C11-SLOTS and C11-MERGE.
+
+
+### 2026-11-13 — C05 cancel, C08 context handoff, C10 metadata services
+
+- `C05-CANCEL` runs the daemon's cancel tests: a running dispatch reports
+  live capture and cancels, and a waiting probe is cancelled at shutdown.
+- `C08-HANDOFF` runs the workflow share tests: an operator share reaches the
+  other track and survives restarts (2 tests).
+- `C10-MCP` runs both metadata services — VibeMux MCP 3 tests and Hub MCP 15
+  tests — and reports that a worker calling Hub tools through an admitted
+  broker is not claimed.
+- All three are supporting cases; the full prompt cases C05, C08, and C10
+  keep their remaining conditions in the not_run reasons (Hub generation
+  cancellation, a second native harness handoff, and worker-to-Hub tools).
+- Executed on macOS 15.6: all three cases passed.
+- Final full workspace gate after C06/C09/C14: **1719 passed, 0 failed,
+  2 ignored, 151 targets** (583 s); the Fusion example tests run separately
+  through `--example fusion_benchmark`.
+
+
+### 2026-11-13 — Unified store schema 15 (C13 forward merge)
+
+- The two historical branches collided on version 10: PR #49 used 10-14 for
+  chat and PR #52 used 10 for `workflow_worker_reports`. The unified current
+  schema keeps chat at 10-14 and moves reports to 15 (`STORE_SCHEMA_VERSION =
+  15`, ADR 060).
+- Added `chat_migrations.rs` with the chat 10-14 DDL from PR #49 and the
+  reports table renumbered to 15. For a reports-10 database the chat tables
+  are created without a second marker 10, chat 11-14 follow, and version 15
+  is recorded without recreating the reports table.
+- `open` still classifies read-only first. Reports-10 and chat-10..14 are now
+  openable and forward-migrated; foreign Python stores, unknown layouts, and
+  future markers are refused with their distinct codes. A failed
+  reconciliation rolls back to the original layout (tested with an occupied
+  index name).
+- Updated the schema pin in the supervisor test and the v6 fixture in the
+  model-call ledger test to strip the new tables; docs and CLAUDE.md now say
+  schema 15.
+- Executed on macOS 15.6: `cargo test -p vibemux_store --all-features` 147
+  passed (6 lineage tests); store/daemon/CLI suites and clippy passed;
+  C13-LINEAGE and C07-RESTART passed.
+- Limits: no live production database upgrade and no chat service code that
+  writes the new tables in this branch.
+
+
+### 2026-11-13 — C04 Hub UI pagination and C07 Hub restart re-check
+
+- Hub `POST /api/vibemux/events` reuses the validated event projection with the
+  config-revision fence and a server-computed `resynchronize` flag. The
+  Workspaces view renders the newest detail events and a separate oldest-first
+  paged history with a Load more control; a resynchronize response replaces
+  the accumulated list, otherwise pages append de-duplicated by sequence.
+- A restarted Hub reports `not_checked` for VibeMux and re-reads the daemon on
+  the explicit connect action; it does not trust a persisted task cache.
+- Added `C04-UI` (3 UI tests) and `C07-HUB` (restart test) to the frame;
+  `C04`/`C07` no longer carry a not_run gap.
+- Executed on macOS 15.6: Hub `npm test` 2048 passed, 0 failed, 2 skipped;
+  check and verify:artifacts passed; C04-UI and C07-HUB passed.
+
+
+### 2026-11-13 — Planning request contract (C02/C03 framework)
+
+- The R&D planning subsystem is not on this branch (the branch is 82 commits
+  ahead and adds planning.rs/planning_profile.rs plus BoundReceiptV2). A full
+  port is not a safe single increment, so this round lands the reusable
+  transport-neutral contract the Hub already consumes.
+- Added `vibemux_workflow::planning_contract`: `PlanningRequest`/`PlanningQuery`
+  closed records, profile-id and 64-hex digest validation, a 48 KiB request
+  bound, the deterministic `profile_<uuid>` request key, a domain-separated
+  profile digest binding profile/workflow/template/policy/execute permission,
+  and a `PlanningObservation` that always sets `retry_allowed: false`, carries
+  the content hash and never the request text. Four unit tests cover the
+  digest, key, validation, and observation invariants.
+- Added a Hub contract test that runs the existing
+  `validate_planning_observation` against the exact VibeMux shape; it accepts
+  a prepared and a not_observed observation and rejects mismatched
+  request/profile identity, execute, retry, workflow, or unknown fields.
+- `C02-PLAN` runs both suites (VibeMux 4, Hub 3) and reports
+  `planning_contract_fixture`.
+- Final full workspace gate after schema 15 and the planning contract:
+  **1724 passed, 0 failed, 2 ignored, 151 targets** (373.9 s). A previous run
+  hit the 420 s `workflow_share` settle timeout under full-workspace load; the
+  file passes in isolation in 28 s, and the green rerun confirms a contention
+  flake rather than a regression.
+- Limits: the daemon planning-profile compiler, the model-compiler route, and
+  the end-to-end Hub goal submission remain not implemented; C02/C03 keep
+  those precise conditions.
+
+### 2026-11-13 — Planning profile catalog (C02 configuration surface)
+
+- Added `planning_profiles` to the workflow config (schema 1, optional array,
+  up to 16 entries): each `{profile_id, workflow_key, mode, worker_slots,
+  reviewer_slot, integration_suites, max_tasks, allow_execution, fixture}`
+  entry pins the worker slots to worker roles, the reviewer slot to the
+  reviewer role, and the suites to configured verifier suites; `max_tasks` is
+  1-8 and only `fixture: true` is admitted because the live model-compiler
+  admission (BoundReceiptV2) is not on this branch.
+- Each profile derives a domain-separated `profile_digest`
+  (`vibemux.workflow.planning_profile.v1`) that binds the entry to the pinned
+  workflow-config digest, so a planning observation can only match the exact
+  config revision it was compiled against.
+- New additive v10 Control op `WorkflowPlanningProfiles` serves the
+  content-free catalog (schema 1: profile id, digest, workflow key, mode,
+  max_tasks, allow_execution); `vibemuxctl workflow planning_profiles` prints
+  it. Slot wiring, suite argv, and paths never appear in the response.
+- Tests: settings validation/digest unit tests (fixture-only, role, suite,
+  duplicate, bounds; digest binds profile and config) plus
+  `workflow_planning_profiles` daemon integration tests (pinned digest,
+  stability, key allowlist, unconfigured-empty catalog). `C02-PLAN` now runs
+  both the workflow-contract suites and the daemon catalog tests
+  (VibeMux 4, daemon 2, Hub 3).
+- Still not implemented: the planning compiler, the model-compiler route, and
+  the end-to-end Hub goal submission; C02/C03 keep those conditions.
+
+### 2026-11-14 — Planning compile, submission, and lost-submit replay (C02/C03 fixture class)
+
+- Profiles now pin the full planning shape: `task_assignments` (every worker
+  slot covered exactly once) and the operator `policy` every planned request
+  is admitted through, both validated at config load; the profile digest
+  still binds the entry to the pinned config digest.
+- New additive v10 ops `WorkflowPlanRequest` (mutating) and
+  `WorkflowPlanningObservation` (read-only); the catalog now serves
+  51 operations. `vibemuxctl workflow plan_request --request-file <path|->`
+  submits the planning request; `workflow planning_observation --query-file
+  <path|->` recovers an observation without the goal text.
+- `plan_request` validates the contract, fences the profile digest, renders
+  the deterministic request (key `profile_<uuid>`), and runs the existing
+  prepare/start gates with `task_specs: []`, so compilation goes through the
+  configured compiler route — the fixture gateway in tests, and
+  `gateway_live_attestation_unavailable` without one (live model admission
+  is not claimed). The observation carries the Hub's closed wire shape
+  including `execution: null`.
+- Lost-submit replay: an identical repeated request returns the same
+  workflow with no second compiler call; a changed goal under the same
+  request UUID is refused (`workflow_request_conflict`); the digest-bound
+  query returns the same observation without the goal text, `not_observed`
+  for an unknown request, and refuses a disagreeing content digest.
+- Tests: `workflow_plan` daemon integration (compile through the fixture
+  gateway, acceptance through the real gates, replay, query recovery,
+  not_observed, mismatch refusals, one compiler call total), contract
+  wire-shape unit test (keys exactly match the Hub closed record),
+  settings validation for assignments/policy, CLI parse tests for both
+  verbs. `C02-PLAN` now runs VibeMux contract (5) + daemon (3) + Hub
+  contract (3) + Hub planning adapter boundary (17); the Hub's owner
+  adapter tests pin the exact `plan_request`/`planning_observation` argv
+  and stdin shapes this daemon now serves.
+- Still not implemented: the live model-compiler admission (BoundReceiptV2)
+  and a live Hub-to-daemon run; C02/C03 keep those conditions.
+
+### 2026-11-14 — Pre-push review repairs across the branch
+
+Four independent review passes (planning slice, earlier integration
+commits, Hub consumer, and a follow-up sweep) confirmed twelve defects;
+all fixed with regression coverage before any push.
+
+- **Store (HIGH):** an interrupted reports-10 reconciliation (crash between
+  the chat-V10 commit and the marker-15 commit) left objects with marker 10,
+  reclassified as chat-10 on reopen, and the plain `CREATE TABLE
+  workflow_worker_reports` in step 15 then failed on every later open.
+  Step 15 is now idempotent (`IF NOT EXISTS`) and a lineage test replays the
+  interrupted state to a self-healed current schema.
+- **Planning replay (HIGH cluster):** replay after a terminal phase failed
+  with `workflow_invalid_phase`, replay of a paused workflow resumed it, and
+  replay after any new commit on the canonical branch failed
+  `workflow_base_commit_not_head`. `plan_request` now short-circuits an
+  already-admitted request: identity (content hash, workflow key, mode,
+  reviewer, assignments, pinned policy digest) is verified against the
+  record and plan, and the observation is answered read-only; only a
+  never-started `prepared` workflow may still start, which is also the
+  crash-between-prepare-and-start completion path.
+- **Planning identity:** the recovery query bound only the deterministic
+  workflow id and content hash, so one request UUID could be observed
+  through a different profile and a manually prepared `profile_<uuid>`
+  request key collided. The same identity check now runs on every
+  observation and submit replay.
+- **Execute binding:** `execute` was not part of replay identity and the
+  observation echoed it; a prepare-only replay of an executed request is
+  now refused, and `plan_request` serializes identical empty-spec requests
+  through the compiler gate until the record exists (no concurrent second
+  compiler call). The interrupted-admission window is closed structurally:
+  the plan file is written before any database commit, so an admitted
+  record always has a readable plan.
+- **Contract fidelity:** the observation carries the record's advancing
+  `version` (the Hub's monotonic producer guard was inert against a
+  constant 1), `for_query` replaces the duplicated literals, an
+  over-bound goal answers `workflow_planning_request_too_large` instead of
+  a generic invalid, compiled-candidate rejection answers
+  `status: rejected` (recoverable) instead of a bare error, and the CLI
+  gained coherent planning-document error codes, the contract-tied bound,
+  and its three verbs in `help control`.
+- **Build storage:** `--retain` entries at or below `target/` now exclude a
+  slot's target from plan/apply cleanup (re-verified under the lease, and
+  later registrations merge retention); the budget falls back to logical
+  bytes where the platform reports no `st_blocks` (Windows previously had
+  no budget enforcement and its CI test would fail); a child that exits in
+  the interval where a bound crossed keeps its real outcome with an
+  `_after_exit` stop reason. Three new pytest cases cover these.
+- **MCP:** shutdown retry progress (the successful terminate and the
+  retained process tree) is now written back into the shutdown state in
+  place, so a `shutdown()` future cancelled mid-cleanup resumes instead of
+  permanently reporting `reader_cleanup_failed`.
+- **Web:** a default (non-push) build no longer serves an OpenAPI document
+  advertising the push routes; the document is filtered per feature with
+  ETag/If-None-Match preserved, pinned by tests in both configurations.
+
+Validation: lineage 7/7, build-storage 15/15, MCP 48 targets green, web
+default (23) and push (43) suites, planning integration 2 tests including
+terminal replay, execute mismatch, cross-profile, too-large, frozen, and
+prepare-only-upgrade paths; ruff/mypy(scoped)/check_public_artifacts clean.
+
+### 2026-11-15 — Spec-kit-derived planning template set (upstream P0-③)
+
+- First adoption slice from the upstream plan: a closed planning-template
+  library `vibemux_workflow::planning_templates` with `builtin_v1` (the
+  previous compiler instruction) and `sdd_v1`, which adapts
+  github/spec-kit's constitution/plan/tasks chain (MIT; NOTICE pins
+  commit 2ee2b1e) into the model compiler's system prompt: constitution
+  gate over the pinned profile, technical-context extraction, task
+  decomposition under the profile's assignments, and the unchanged strict
+  TaskSpec output contract.
+- Profiles gained `template_set` (default `builtin_v1`, closed name set,
+  parse fails closed); the catalog reports it; `plan_request` passes the
+  profile's set to the compiler route via the request's new
+  `compiler_template` field. Direct `workflow prepare` without the field
+  keeps the builtin instruction.
+- Tests: template-library units (closed set, bounded prompts, both sets
+  carry the output contract, SDD markers), settings parse-fail for an
+  unknown name, catalog key allowlist + `template_set` value, and a
+  daemon integration plan through an `sdd_v1` profile asserting the
+  captured compiler call carried the constitution-gate system prompt and
+  the goal as the user prompt (FakeAagServer now records prompts).
+
+### 2026-11-16 — ADR 075: official Rust MCP SDK adoption (proposed)
+
+- Recorded a Proposed ADR for adopting `rmcp` (official Rust MCP SDK,
+  Apache-2.0, candidate pin `=3.10.0`, MSRV 1.88 against our 1.92.0) as
+  the protocol basis of `vibemux_mcp` Scope A, amending ADR 035's
+  implementation basis only. Drafted through a research-and-verify
+  workflow (four fact agents, one drafter, three adversarial reviewers);
+  the verified findings shaped the constraints now in the ADR:
+  VibeMux-owned transport and error synthesis (the SDK transport cannot
+  express the 64 KiB bound or surface oversize), VibeMux-owned handshake
+  and grant parsing (the SDK's high-level server cannot preserve the
+  pre-initialize contract and types experimental capabilities as
+  objects, while `vibemux_metadata_read` is a boolean on the wire),
+  first-party admission/cancellation/shutdown finalization (the SDK does
+  not join handler tasks), explicit protocol pinning to `2025-06-18`, and
+  corrected dependency/validation accounting.
+- Numbered 075 because 061-074 are claimed by unpublished branches.
+- Nothing is implemented; the hand-written server stays the default until
+  the ADR's parity gates pass on native Windows and Ubuntu.
+
+### 2026-11-16 — rmcp seam first slice (ADR 075 Scope A)
+
+- ADR 075 accepted with the pin `=3.10.0`; first implementation slice is
+  the feature-gated seam only. Added the optional `rmcp` crate feature and
+  `vibemux_mcp::sdk_seam`: a bounded two-channel transport (16 slots
+  each) implementing `Transport<RoleServer>`, typed read/write helpers
+  over the existing `LineReader`/`write_json` (64 KiB inbound, 256 KiB
+  outbound before any write, 2 s write deadline), the out-of-band
+  `FatalStatus` code `main` will consult, and `tools_as_rmcp` mapping the
+  hand-written five-tool contract onto SDK `Tool` values by parsing the
+  exact first-party JSON (parity by construction).
+- Dependency: `[workspace.dependencies] rmcp = "=3.10.0"` with default
+  features off and `server`; optional on `vibemux_mcp`; `Cargo.lock`
+  updated (new packages: `rmcp`, `rmcp-macros`, `pastey` and their
+  features). The default build and every shipping path are unchanged.
+- Tests: seven seam tests (channel round trip, boundedness, malformed/
+  oversize/EOF classification, typed write round trip and oversize
+  refusal, tool parity for both grants, fatal-status first-code rule);
+  `vibemux_mcp` suites 31/38/60 green for default/`rmcp`/all-features;
+  clippy clean in all three configurations; workspace check (excluding
+  the dist-gated web/desktop crates) clean.
+- Not implemented: the SDK-based session loop, handshake, admission,
+  cancellation and shutdown finalization (next slice), parity evidence on
+  native Windows/Ubuntu, and the default flip with deletion (separate
+  decisions).
+
+### 2026-11-16 — rmcp host contract core (ADR 075 Scope A, slice 2)
+
+- `vibemux_mcp::sdk_driver` (feature `rmcp`) implements the contract core
+  the future SDK session composes: first-party `initialize` parsing with
+  the boolean `vibemux_metadata_read` grant (absent grants the host only,
+  a non-boolean fails closed, the operator grant always caps), parity-
+  tested against the hand-written `Protocol` for six parameter shapes; the
+  pinned `ServerConfig` (protocol 2025-06-18, `tools.listChanged`);
+  `supported_protocol_versions` = `[2025-06-18]`; a single-flight
+  `Admission` gate (`request_busy`, `duplicate_request_id`, cancelled-id
+  suppression records, guard release on drop); a runtime-gated
+  `ServerHandler` whose `list_tools` reads the same
+  `metadata_read && reader_available` predicate; and `dispatch_tool`
+  mirroring the hand-written tool contract (`host_status` synthesis,
+  `metadata_read_denied` as -32001, argument/code parity, reader
+  unavailability as a tool-level `isError` result, execution failures as
+  tool-level errors).
+- Tests: five driver tests (initialize parity matrix, pinned identity,
+  admission semantics, runtime gating, dispatch parity including busy and
+  duplicate paths); `vibemux_mcp` suites 31/43/65 green for
+  default/`rmcp`/all-features; clippy `-D warnings` clean in all three
+  configurations; workspace check (minus dist-gated web/desktop) clean.
+- Not implemented: the live SDK session driver (raw framing loop,
+  `serve_directly` wiring, outbound cancellation suppression, shutdown
+  finalizer), parity evidence on native Windows/Ubuntu, and the default
+  flip (separate decision).
+
+### 2026-11-16 — rmcp live session driver (ADR 075 Scope A, slice 3)
+
+- `vibemux_mcp::sdk_session` (feature `rmcp`) runs one SDK-backed MCP
+  session over `serve_directly` with the VibeMux-owned reader loop: raw
+  bounded framing, `-32700`/`-32600` synthesis, first-party initialize and
+  the pre-initialize `-32002` gate, single-flight busy/duplicate answers
+  while a call is active, cancelled-id reply suppression in the outbound
+  filter (the SDK's own reply for the cancelled id is dropped), one
+  bounded serialized writer task over the existing `write_json`/
+  `write_typed` path, EOF → service close → task joins → finalizer
+  ordering, and bounded cleanup with `close_with_timeout`.
+- Tests: three end-to-end in-memory sessions (full contract flow with a
+  parse error and a tool-level error; cancellation that receives no reply
+  and leaves the session serving; duplicate and invalid initialize
+  refusals). `vibemux_mcp` suites 31/46/68 green for default/`rmcp`/
+  all-features; clippy `-D warnings` clean in all three configurations;
+  workspace check (minus dist-gated web/desktop) clean.
+- Recorded deltas: a duplicate request id echoes the request id (the
+  hand-written loop answers with a null id); idle supervision and the real
+  `Supervisor` adapter with its teardown finalizer are the next slice,
+  followed by native Windows parity evidence.
+
+### 2026-11-16 — rmcp supervisor adapter (ADR 075 Scope A, slice 4)
+
+- `vibemux_mcp::sdk_wiring` (feature `rmcp`): one actor task owns the real
+  `Supervisor` behind a bounded command channel (reads with the read
+  budget; a watch signal cancels and unloads immediately; a periodic tick
+  refreshes the backend snapshot and emits tool-change events; the
+  finalizer sends one shutdown command and joins the actor). `run_session`
+  gained the cancel hook and event channel: a cancel notification calls
+  the hook (immediate unload), and tool-change events become
+  `notifications/tools_list_changed` only after initialize and a grant.
+- Tests/gates: `vibemux_mcp` suites 31/46/68 green for default/`rmcp`/
+  all-features; clippy `-D warnings` clean in all three configurations;
+  workspace check (minus dist-gated web/desktop) clean;
+  `check_public_artifacts` 731 files, 0 findings. The fixture-backed
+  adapter end-to-end test and the Windows parity matrix remain.
+
+### 2026-11-16 — rmcp fixture end-to-end (ADR 075 Scope A, slice 5)
+
+- New `crates/vibemux_mcp/tests/sdk_session_fixture.rs` (test_helpers +
+  rmcp): the SDK session runs through `sdk_wiring` against the real
+  `vibemux_mcp_fixture` reader process — initialize, five-tool list, a
+  real health read returning the fixture identity payload, a local
+  host_status call, and a clean finalizer shutdown with no leftover
+  process. Writing it found and fixed an actor defect: `lifecycle()` is
+  pending while the supervisor is Ready, so the actor now polls it as a
+  `select!` branch concurrent with commands instead of awaiting it on a
+  tick.
+- Gates: `vibemux_mcp` suites 31/46/53/69/69 green for default/rmcp/
+  test_helpers/test_helpers+rmcp/all-features; clippy `-D warnings`
+  clean; fmt clean; workspace check (minus dist-gated web/desktop) clean.
+
+### 2026-11-17 — Local open-and-use WebUI and OS-following GUI theme
+
+- WebUI with `local_page_without_token`: data API, openapi and service
+  worker skip the bearer for same-origin canonical loopback requests;
+  tailnet/mobile hosts still require the token; cross-site refused.
+  HTTP contract suite 57 passed.
+- GUI follows the OS light/dark appearance (ThemePreference::System,
+  re-evaluated per frame; session pick overrides until restart).
+  Frontend gui suite 251 passed.
+
+### 2026-11-17 — Defensive-friction audit across ADRs
+
+- Cleared local, user-facing ceremony introduced by ADR-era defaults:
+  the WebUI token for same-origin loopback data (previous entry), the MCP
+  `--allow_metadata_read` opt-in (metadata is now granted by default;
+  `--deny_metadata_read` opts out; ADR 035 notes the amendment), and the
+  console failing on a repository with no first commit (an unborn HEAD now
+  renders an empty workspace instead of `workspace_git_query_failed`).
+- Audited every ADR for "refused/opt-in/token" language. Kept, with
+  reasons: single-writer, append-only events, bounded frames, path and
+  worktree ownership checks, and IPC instance tokens are product
+  invariants (AGENTS §2) or transport-internal; harness dispatch, DSH,
+  decision, and live-workflow gates protect paid vendor calls and remain
+  explicit by operator request; build budgets implement the requested
+  disk discipline.
+- Validation: vibemux_mcp suites green under all features; vibemux_cli 71
+  + integration 7 passed; empty-repository console smoke renders; web
+  contract suite 57 passed in the prior entry.
+
+### 2026-11-17 — rmcp parity matrix (ADR 075 Scope A, slice 6)
+
+- `crates/vibemux_mcp/tests/session_parity.rs`: one wire script
+  (pre-initialize list, initialize, initialized, list, real health read,
+  host_status, unknown tool, duplicate initialize, malformed line, second
+  read, ping) runs through the hand-written session and the SDK session
+  against the same fixture reader; replies are compared per request id
+  (JSON-RPC permits out-of-order replies) with anonymous frames in order,
+  the fixture process id scrubbed, and SDK-only result fields normalized.
+  Both granted and denied configurations match frame for frame. The matrix
+  documented two real behaviors: the SDK may answer a direct refusal
+  before a routed reply, and a client that pipelines requests must await
+  its reply set before closing stdin.
+- The stdio tests that pinned the former default-denied MCP grant now use
+  `--deny_metadata_read` explicitly; default-granted behavior is covered
+  by the parity script and the MCP suites.
+- Gates: `vibemux_mcp` suites 31/46/53/71/71 green for default/rmcp/
+  test_helpers/test_helpers+rmcp/all-features; clippy `-D warnings` clean;
+  fmt clean.
+
+### 2026-11-17 — Default workspace entry (first-run persisted)
+
+- `vibemux_client::project_folder::startup_folder` resolves, in order: the
+  saved active project (the GUI already persists the operator's choice),
+  `VIBEMUX_WORKSPACE`, `~/Documents/Codex` when it exists, then the launch
+  directory. The ordering is a pure function (`startup_folder_with`) with
+  an environment-independent test; the older test no longer depends on the
+  host's real home directory.
+- The local launchers (GUI, WebUI, dashboard, TUI, one-shot console,
+  daemon, and the macOS WebUI app) share the same resolution; opening an
+  app no longer starts in the demo project.
+- GUI/CLI binaries rebuilt and both macOS app bundles reinstalled.
+
+### 2026-11-17 — Harness dispatch provisioning fix: configs the daemon accepts
+
+- `vibemux_harness::dispatch::provision` now canonicalizes each planned
+  launcher and applies the daemon's trust rule before emitting a route: the
+  canonical target must be a regular file outside the project root and a
+  directly launchable image, and the harness name must appear in the launch
+  or canonical file stem. A versioned symlink (`claude -> versions/2.1.326`)
+  is emitted as its launch path because the daemon trusts either stem; a
+  `.js` shim (`codex -> codex.js`) is `no_executable` because the route
+  schema carries no interpreter; a project-relative, missing, moved, or
+  non-regular target is `executable_invalid`. Duplicate rows resolve
+  last-wins.
+- `vibemuxd`'s loader now trusts a route when the canonical target is a
+  regular external direct image and either the configured or canonical stem
+  names the harness, so standard POSIX Claude/Codex symlink installs load;
+  both stems mismatching is still refused.
+- `vibemuxctl dispatch provision --write` writes the planned bytes to its
+  private temporary and runs `load_dispatch_config` on it before the
+  rename; a rejected plan leaves the existing file untouched
+  (`harness_dispatch_provision_config_rejected`). A non-regular target is
+  now `harness_dispatch_provision_unsafe_target` instead of a conflict.
+- Validation: `cargo test --offline -p vibemux_harness dispatch` (91 lib
+  dispatch tests), `-p vibemuxd --all-features --lib harness_dispatch` (25),
+  `-p vibemuxd --all-features --test harness_dispatch` (25),
+  `-p vibemux_cli --all-features` (76 lib + 12 integration); clippy
+  `-D warnings` clean on the three crates; fmt clean. New tests cover a
+  provisioned versioned-alias config loading through the daemon loader, a
+  `.js` shim, project-relative/missing/non-regular targets, duplicate rows,
+  and the write gate.
+
+### 2026-11-18 — Parallel program: auto-provision, web/egui collaboration, desktop MCP commands
+
+- **Dispatch auto-provision (A):** `vibemux_harness::dispatch::provision`
+  plans schema-1 routes from the trusted probe cache (execution-capable
+  adapters only, deterministic order, explicit allow_execution). The
+  daemon loader now trusts a versioned-symlink launcher whose launch or
+  canonical stem names the harness (regular external direct image
+  required; project-relative/non-regular refused). `vibemuxctl dispatch
+  provision [--write --yes] [--force] [--allow-execution|--no-execution]`
+  validates the planned bytes through the real loader before renaming;
+  `.js` shims without an interpreter field are skipped as no_executable.
+  Verified end to end on this host (real probe cache -> one claude route
+  -> daemon catalog accepts it).
+- **Web collaboration (B):** read-only Collaborate page with a Flow view
+  (Svelte SVG graph over the console snapshot; selection opens existing
+  task detail; list fallback) and a procedural Canvas 2D pixel office
+  (desks per detected harness, characters per active task/run, needs-you
+  badges, reduced-motion, table fallback); pure content-free projection
+  with node tests; docs and board copy corrected.
+- **Desktop MCP commands (C):** `vibemuxctl mcp install|status|doctor`
+  merge a read-only-safe `mcpServers.vibemux` entry into the Claude
+  Desktop config for the platform (atomic write, timestamped backup,
+  preserved file mode, structural arg merge keeping hardened flags,
+  duplicate-key rejection, non-UTF-8 refusal, descriptor-source
+  reporting, executable-only binary discovery); doctor explains each
+  failure and can write a redacted bundle; the local installer now also
+  installs vibemux_mcp.
+- **egui collaboration (D):** read-only Collaborate page in the
+  Supervisor Chat shell with a Task->Run->Harness->Status flow (fit on
+  entry and on canvas resize, both-axis panning, wheel zoom, keyboard
+  focus, run-level selection, has_more_runs note, list fallback).
+- All four slices were implemented in parallel worktrees and passed two
+  adversarial verification rounds (the first round's findings — writing
+  daemon-rejected configs, hit-test order, permission/merge defects,
+  lost panning — were fixed and re-verified). Launchers create the
+  dispatch config on first run after one explicit paid-call confirmation.
+
+### 2026-11-18 — macOS local app installation
+
+The macOS installer builds the native console and WebUI with their matched
+release companions, including the CLI, daemon, trampoline, Supervisor and
+model peer. It signs the nested executables and seals both bundles before
+replacing either app. A reinstall retains the previous pair. The WebUI Finder
+launcher uses the selected project's authentication settings and opens its
+own bound loopback listener. The app guides users through setting up a
+private per-project token on first use.
+
+On macOS arm64, both staged apps passed `codesign --verify --deep --strict`.
+Each installed CLI started and stopped its sibling daemon, returned workspace
+status, and completed a DSH fixture turn. Each installed Supervisor completed
+a synthetic planner/worker/reviewer job. Reinstallation preserved the prior
+bundles. The local signatures are ad hoc.

@@ -15,7 +15,7 @@ mod model_calls;
 mod operations;
 pub(crate) use contract_edit::MIGRATION_V9;
 pub use contract_edit::{ContractEditAdmission, ContractEditCommit, ContractEditRecord};
-pub(crate) use operations::MIGRATION_V15;
+pub(crate) use operations::MIGRATION_V16;
 pub use operations::{WorkflowOperationCommit, WorkflowOperationRecord, WorkflowOperationState};
 mod recovery_store;
 mod supervisor_commands;
@@ -30,6 +30,7 @@ pub(crate) use supervisor_commands::MIGRATION_V8;
 pub use supervisor_commands::{
     SupervisorActionFinish, SupervisorProposalCommit, SupervisorRoundAdmission, SupervisorStart,
 };
+#[allow(unused_imports)]
 pub(crate) use worker_reports::MIGRATION_V10;
 pub use worker_reports::WorkerReportPage;
 
