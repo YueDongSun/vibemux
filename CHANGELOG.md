@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Wire `vibemux_desktop` phase 1 services and Svelte 5 screens (ADR 043): project registry and opaque `project_key` status polling (`projects_list`, `project_pick`, `project_select`, `project_forget`, `daemon_start`, `daemon_stop`), Control v4 task snapshots, resizable task detail panel, terminal observation actions, and detached `task_*` windows (`tasks_snapshot`, `supervisor_action`, `task_window_open`), one-shot read-only Ask with setup/consent gates, safe `markdown-it`/`highlight.js` rendering, and `https://`-only `open_link` (`ask_*`, `open_link`), 7-tab content-free Console (`console_section`, `probe_rerun`) with 30 s idle feed shutdown, Settings, and `Ctrl+K` quick switcher (`quick_search`). Extend `vibemux_client` with `DaemonCommand::Inspect`, `parse_inspection`, `AskHandle::new`, and `AskHandle::cancel_flag`.
 - Integrate `feat/cloud-harness-framework` and macOS app bundle installer with `main`: unified store schema 16 (chat 10–14 + worker reports 15 + durable goal operations 16), Control v18 + v10 capabilities/paged events, local open-and-use WebUI data access, OS-following GUI theme, default workspace resolution, `dispatch provision`, read-only collaboration views, rmcp SDK host, and `scripts/install_macos_apps.py`.
 - Optimize resource usage, frontend-backend scheduling, UI polish, and unified VibeMux iconography across `vibemux_store`, `vibemux_client`, `vibemux_frontend`, `vibemux_web`, `vibemux_desktop`, and `vibemux_chat/web`.
 - On macOS, the running VibeMux GUI keeps the Dock icon from its application bundle.

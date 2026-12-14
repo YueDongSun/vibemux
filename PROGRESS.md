@@ -133,7 +133,7 @@ See [docs/architecture.md §External A2A transport policy](docs/architecture.md#
 | Standalone native harness dispatch | `PARTIAL — FIXTURE ONLY` | `vibemux_harness_native`, `vibemuxctl harness`, `examples/harness`, fixture-binary tests (ADR 040) | Bounded one-shot Codex (`app-server`/`exec`), Claude stream-json, and ACP (OpenCode/Copilot/Grok) request dispatch with Windows Job Object containment and configuration SHA-256 pinning, run in the CLI process with no daemon admission, store records, or Task/Run binding; branch evidence is initialize-plus-clean-exit for Codex, Claude, OpenCode, and Copilot, Grok shutdown unverified, no model generation executed; ADR 029 remains the daemon-owned path |
 | Structured vendor harness adapters | `PARTIAL` | `vibemux_harness::dispatch`, `vibemuxd::harness_dispatch`, fixture-binary tests (ADR 029) | Daemon-owned one-shot Codex (`exec --json`, `app-server`) and Claude stream-json execution plus ACP initialize-only probes (OpenCode/Copilot/Grok), verified against a fixture binary on Windows and Linux and by live initialize-only probes of the installed Codex, Claude, OpenCode, Copilot, and Grok CLIs on native Windows; one live Claude submit was refused as not logged in, because `--bare` accepted only an API key, and the read-only Claude route has since dropped `--bare`; no authenticated execution turn, ACP execution, concurrency, approvals, or Pi/Gemini adapter |
 | Decision port and per-task harness routing | `PARTIAL — FIXTURE ONLY` | `vibemux_decision`, `vibemux_decision_peer`, `vibemuxd::decision`, store schema 6, Control v8, `vibemuxctl decide`/`decisions`/`dispatch submit --decision` (ADR 034) | Advisory, content-free decisions over the detected executing harnesses with a threshold, local label rules, project-default fallback, and escalation; a decided submit re-runs every ADR 029 gate and runs once. The Jev peer needs both the config gate and `--allow-external` and receives enumerated facts only. Verified against fixture peers and a loopback test server; no live Jev call, calibrated threshold, or other decision kind |
-| Desktop app (ADR 043) | `PARTIAL — SKELETON` | `vibemux_desktop` (Tauri 2 shell), `crates/vibemux_desktop/ui` (Svelte 5 UI), the fixed 23-command list, `desktop_settings.json`, the navigation guard, and the lockdown tests | The project, Ask, task, console, and settings screens; no vendor text is fetched yet; the egui GUI is still the shipped frontend |
+| Desktop app (ADR 043) | `PARTIAL — LOCAL SERVICES AND SCREENS` | `vibemux_desktop` (Tauri 2 shell with all 23 Tauri commands backed by `vibemux_client`, `project_registry`, `project_status`, `ask_registry`, `console_service`, `windows`, and lockdown/daemon integration tests) and `crates/vibemux_desktop/ui` (Svelte 5 project, welcome/chat/consent, tasks/task-window, console, settings, and quick-switcher screens) | Live GUI window screenshots, live vendor Ask verification, Windows/Ubuntu verification, and retiring the shipped egui GUI |
 | Python-to-Rust state migration and default cutover | `PLANNED` | separate Python and Rust databases | No state migration, default CLI cutover, or shared-schema compatibility promise exists |
 | Tests and CI | `PARTIAL` | Python/Rust Windows+Ubuntu workflow; PR #1 head CI run #8 | pytest/Ruff/smoke and Rust fmt/Clippy/workspace tests run cross-platform; mypy/format/package/coverage/nextest/deny/audit/fuzz/live-backend gates are not all enforced in CI |
 | Scheduler, artifacts, review gates | `PLANNED` | design text only | No production implementation |
@@ -8704,3 +8704,59 @@ Each installed CLI started and stopped its sibling daemon, returned workspace
 status, and completed a DSH fixture turn. Each installed Supervisor completed
 a synthetic planner/worker/reviewer job. Reinstallation preserved the prior
 bundles. The local signatures are ad hoc.
+
+### 2026-12-06 — Desktop app phase 1 local services and screens
+
+Implemented the service and screen tasks (Tasks 6-11) of
+[docs/desktop_app_phase1_plan.md](docs/desktop_app_phase1_plan.md) (ADR 043):
+implemented all 23 Tauri commands in `crates/vibemux_desktop` (daemon-facing
+work through `vibemux_client`) and built the Phase 1 Svelte 5 + TypeScript
+screens in
+`crates/vibemux_desktop/ui` without changing the daemon protocol, SQLite schema,
+or retiring the shipped egui frontend.
+
+- **`vibemux_client` additions**: added `DaemonCommand::Inspect`,
+  `INSPECT_TIMEOUT`, `parse_inspection`, and `inspect` in
+  `crates/vibemux_client/src/daemon_control.rs`, plus `AskHandle::new` and
+  `AskHandle::cancel_flag` in `crates/vibemux_client/src/ask/worker.rs`.
+- **`vibemux_desktop` Rust services and commands**:
+  - Added exact-pinned `open = "=5.4.5"` in workspace `Cargo.toml` / `Cargo.lock`
+    and `crates/vibemux_desktop/Cargo.toml`.
+  - Expanded `crates/vibemux_desktop/src/ui_contract.rs` with typed DTOs for
+    projects, Ask targets/status/reply, console sections/views, and search results.
+  - Added `project_registry.rs`, `project_status.rs` (15 s background poll and
+    60 s `daemon inspect` cooldown plus `FrontendClient` snapshot forwarding),
+    `ask_registry.rs` (consent gating, 32-ask per-project cap, `AskReply` channel,
+    and `https://`-only `open_link`), `console_service.rs` (7 console sections,
+    live daemon feed with 30 s idle timeout, and serialized probes), `windows.rs`
+    (`open_task_window`), and `commands.rs` / `app_state.rs` / `lib.rs`.
+  - Added daemon integration tests in
+    `crates/vibemux_desktop/tests/services_daemon.rs` against real
+    `DaemonControlServer`.
+- **`crates/vibemux_desktop/ui` screens and security boundaries**:
+  - Installed `markdown-it@15.0.3`, `highlight.js@11.12.0`, and
+    `@lucide/svelte@1.61.0` (`npm audit --audit-level=low` reported 0
+    vulnerabilities).
+  - Implemented `src/lib/*` (`app_state.svelte.ts`, `markdown_render.ts` with
+    `html: false`, disabled images, and `https:`/`http:`/`mailto:` link allowlist,
+    `toast_queue.ts`, `format_text.ts`, `key_bindings.ts`, `ask_copy.ts`,
+    `ui_contract.ts`, `fixture_backend.ts`) and 21 Svelte components in
+    `src/components/*`.
+- **Verification executed on macOS arm64**:
+  - `cargo fmt --all -- --check`: passed.
+  - `cargo clippy --locked -p vibemux_client -p vibemux_desktop --all-targets --all-features -- -D warnings`: passed (0 warnings).
+  - `cargo test --locked -p vibemux_desktop -p vibemux_client`: `vibemux_client`
+    passed 71 lib + 4 `daemon_feed` + 1 `gui_independence` (76 passed);
+    `vibemux_desktop` passed 38 lib + 9 `lockdown` + 4 `services_daemon` (51
+    passed).
+  - `cargo test --locked -p vibemux_frontend --test design_tokens_parity`: 5 passed.
+  - `cargo deny check`: passed (`advisories ok, bans ok, licenses ok, sources ok`).
+  - `cd crates/vibemux_desktop/ui && npm run typecheck && npm run build && npm test && npm run audit`:
+    `svelte-check` 0 errors/0 warnings; `vite build` clean; 13 UI tests + 3
+    dependency tests passed (including `production build contains no fixture data`);
+    `npm audit --audit-level=low` 0 vulnerabilities.
+  - `.venv/bin/python scripts/check_public_artifacts.py`: 771 files checked, 0 findings.
+  - `.venv/bin/python -m pytest -rs`: 154 passed, 32 skipped (`tests/test_dsh_prereq.py`, requires PowerShell 7 `pwsh`).
+- **Remaining / unverified**: Task 12 fixture captures (`capture_screens.ts`
+  and 18 PNGs), live desktop GUI screenshots, live vendor Ask runs,
+  Windows/Linux platform verification, and PR 5 (packaging / retiring egui).

@@ -18,7 +18,7 @@ VibeMux is a Windows-first, local-first, terminal-native collaboration environme
 | Dual-track workflow (ADR 031) | `PARTIAL — OFFLINE ONLY` | Daemon-owned `cooperate`/`compare` workflows over two owned worktrees, TaskSpec source validation, fenced leases, context broker and shares, independent review, trusted verifier and integration gates, bounded prompt-policy optimizer, schema-5 records, Control v6, `vibemuxctl workflow`, and an offline acceptance runner; verified with fixture workers on native Windows | AAG gateway client, live supervisor/compiler/workers, native TUI sessions and handoff, paused-prompt editing, and any live acceptance |
 | Probe / frontend | `PARTIAL` | Read-only launcher/gateway/A2A probes, a Ratatui diagnostic dashboard, and the egui Supervisor Chat workspace over Control v4 | Real PTY/ConPTY attach and native-TUI ownership/input/focus/resize/teardown |
 | Native MCP frontend (ADR 035) | `PARTIAL — PRE-ALPHA` | Rust stdio metadata tools over the existing daemon client, explicit default-denied grant, bounded projections and contained reader lifecycle; native Windows fixture coverage | Live deployment, Linux qualification and operator acceptance |
-| Desktop app (ADR 043) | `PARTIAL — SKELETON` | Tauri 2 shell with a Svelte 5 UI, the fixed 23-command list, the app's own settings file, the navigation guard, and the lockdown tests | The project, Ask, task, console, and settings screens; the egui GUI is still the shipped frontend |
+| Desktop app (ADR 043) | `PARTIAL` | Tauri 2 shell with a Svelte 5 UI, the fixed 23-command list wired to `vibemux_client`, project/daemon sidebar, one-shot read-only Ask with safe markdown, Control v4 tasks/panel/windows, 7-tab Console, Settings, `Ctrl+K` switcher, and lockdown tests | Live vendor Ask turns, light/dark capture review, and egui GUI retirement; the egui GUI is still the shipped frontend |
 
 Authoritative milestones, evidence, and release plan: [PROGRESS.md](PROGRESS.md).
 
@@ -547,7 +547,7 @@ cd ../..
 cargo run -p vibemux_desktop
 ```
 
-For hot reload, run `npm run dev` in the UI directory and `cargo run --no-default-features -p vibemux_desktop` in another terminal: without the default `custom-protocol` feature the window loads the dev server on `http://localhost:5180`, and a plain `cargo run` always loads the bundled `ui/dist` assets. The app keeps its own `desktop_settings.json` in the Tauri app config directory and never reads the egui GUI's settings. This step ships the shell, the settings file, the navigation guard, and the lockdown tests; the screens arrive in later steps. See [ADR 043](docs/adr/043_tauri_desktop_app.md) and [docs/desktop_app_design.md](docs/desktop_app_design.md).
+For hot reload, run `npm run dev` in the UI directory (or `npm run dev_fixture` for labeled demo scenes without a daemon) and `cargo run --no-default-features -p vibemux_desktop` in another terminal: without the default `custom-protocol` feature the window loads the dev server on `http://localhost:5180`, and a plain `cargo run` always loads the bundled `ui/dist` assets. The app keeps its own `desktop_settings.json` in the Tauri app config directory and never reads the egui GUI's settings. Phase 1 now wires all 23 commands and screens (projects/daemons, one-shot read-only Ask, tasks/panel/windows, 7-tab Console, Settings, and `Ctrl+K` quick switcher) while the egui GUI remains the shipped frontend until parity sign-off. See [ADR 043](docs/adr/043_tauri_desktop_app.md) and [docs/desktop_app_design.md](docs/desktop_app_design.md).
 
 ## Development commands
 

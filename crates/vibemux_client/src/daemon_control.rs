@@ -10,11 +10,14 @@ use crate::cli_runner;
 
 /// How long one start or stop may take, including the daemon's health wait.
 pub const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a read-only `daemon inspect` may take.
+pub const INSPECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DaemonCommand {
     Start,
     Stop,
+    Inspect,
 }
 
 impl DaemonCommand {
@@ -23,6 +26,7 @@ impl DaemonCommand {
         match self {
             Self::Start => "start",
             Self::Stop => "stop",
+            Self::Inspect => "inspect",
         }
     }
 
@@ -31,6 +35,7 @@ impl DaemonCommand {
         match self {
             Self::Start => "Starting VibeMux…",
             Self::Stop => "Stopping VibeMux…",
+            Self::Inspect => "Inspecting VibeMux…",
         }
     }
 }
@@ -92,6 +97,20 @@ pub fn parse_outcome(exit_success: bool, stdout: &[u8], stderr: &[u8]) -> Daemon
     )
 }
 
+/// Reads `vibemuxctl --json daemon inspect` stdout and returns only the
+/// `"status"` field when `exit_success` and `"ok": true`. The recovery
+/// confirmation is never read or returned.
+#[must_use]
+pub fn parse_inspection(exit_success: bool, stdout: &[u8]) -> Option<String> {
+    if !exit_success {
+        return None;
+    }
+    let value = serde_json::from_slice::<serde_json::Value>(stdout).ok()?;
+    (value["ok"] == true)
+        .then(|| value["status"].as_str().map(str::to_string))
+        .flatten()
+}
+
 /// Runs one command for `project_root` and waits for it, bounded by
 /// [`CONTROL_TIMEOUT`]. Blocking: call it off the UI thread.
 #[must_use]
@@ -100,6 +119,18 @@ pub fn run(command: DaemonCommand, project_root: &Path) -> DaemonControlResult {
         Ok(output) => parse_outcome(output.success, &output.stdout, &output.stderr),
         Err(failure) => DaemonControlResult::failed(failure.code(), failure.message()),
     }
+}
+
+/// Runs `vibemuxctl --json daemon inspect` for `project_root` and returns
+/// only the reported status string. Blocking: call it off the UI thread.
+#[must_use]
+pub fn inspect(project_root: &Path) -> Option<String> {
+    let output = cli_runner::run(
+        &command_arguments(DaemonCommand::Inspect, project_root),
+        INSPECT_TIMEOUT,
+    )
+    .ok()?;
+    parse_inspection(output.success, &output.stdout)
 }
 
 #[cfg(test)]
@@ -172,10 +203,19 @@ mod tests {
     fn verbs_and_labels_match_the_command() {
         assert_eq!(DaemonCommand::Start.verb(), "start");
         assert_eq!(DaemonCommand::Stop.verb(), "stop");
+        assert_eq!(DaemonCommand::Inspect.verb(), "inspect");
         assert!(
             DaemonCommand::Start
                 .progress_label()
                 .starts_with("Starting")
         );
+    }
+
+    #[test]
+    fn inspection_status_is_read_without_the_confirmation() {
+        let json = br#"{"ok":true,"status":"recoverable","reason_code":"x","confirmation":"abc"}"#;
+        assert_eq!(parse_inspection(true, json), Some("recoverable".into()));
+        assert_eq!(parse_inspection(false, json), None);
+        assert_eq!(parse_inspection(true, b"not json"), None);
     }
 }

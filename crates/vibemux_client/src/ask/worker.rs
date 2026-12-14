@@ -111,9 +111,26 @@ pub struct AskHandle {
 }
 
 impl AskHandle {
+    /// Builds an [`AskHandle`] from an update channel and cancel flag, for
+    /// alternative spawners and tests.
+    #[must_use]
+    pub fn new(updates: Receiver<AskUpdate>, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            request_id: Uuid::new_v4(),
+            updates,
+            cancel,
+        }
+    }
+
     /// Asks the daemon to cancel; the Ask ends when the daemon says so.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release);
+    }
+
+    /// Returns a shared handle to the cancellation flag.
+    #[must_use]
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
     }
 }
 

@@ -7,19 +7,24 @@
 //! events; the only command that returns vendor text is `ask_reply`.
 
 pub mod app_state;
+pub mod ask_registry;
 pub mod command_error;
 pub mod command_names;
 pub mod commands;
+pub mod console_service;
 pub mod desktop_settings;
 pub mod event_sink;
 pub mod navigation;
+pub mod project_registry;
+pub mod project_status;
 pub mod ui_contract;
 pub mod windows;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tauri::Manager;
+use vibemux_client::project_folder;
 
 use crate::app_state::AppState;
 use crate::desktop_settings::SETTINGS_FILE_NAME;
@@ -31,7 +36,10 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let sink: Arc<dyn EventSink> = Arc::new(TauriEventSink::new(handle.clone()));
-            app.manage(Arc::new(AppState::new(settings_path(&handle), sink)));
+            let state = Arc::new(AppState::new(settings_path(&handle), sink));
+            seed_startup_project(&state);
+            state.start_background_workers();
+            app.manage(state);
             windows::open_main_window(&handle)?;
             Ok(())
         })
@@ -62,6 +70,24 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("the VibeMux desktop app stopped unexpectedly");
+}
+
+fn seed_startup_project(state: &Arc<AppState>) {
+    let settings = state.settings();
+    let initial = settings
+        .project_folders
+        .first()
+        .filter(|folder| folder.is_dir())
+        .cloned()
+        .or_else(|| {
+            project_folder::startup_folder(None, std::env::current_dir().ok())
+                .filter(|folder| folder.is_dir() && folder != Path::new("/"))
+        });
+    if let Some(folder) = initial
+        && let Ok((key, _)) = project_registry::register_folder(state, &folder)
+    {
+        let _ = project_status::project_select(state, &key);
+    }
 }
 
 /// The settings file in the Tauri app config directory.

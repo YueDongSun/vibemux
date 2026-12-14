@@ -4,7 +4,7 @@
 //! fetches what it shows. `ask_reply` is the only command that returns
 //! vendor content.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -39,6 +39,96 @@ impl UiEvent {
 pub struct AboutInfo {
     pub app_version: String,
     pub webview_version: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonState {
+    #[default]
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+    Unreachable,
+    Recoverable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProjectRow {
+    pub project_key: String,
+    pub name: String,
+    pub daemon: DaemonState,
+    pub code: Option<String>,
+    pub missing: bool,
+    pub active: bool,
+    pub ask_confirmed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AskTarget {
+    pub harness: String,
+    pub label: String,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AskTargets {
+    pub targets: Vec<AskTarget>,
+    pub setup_offered: bool,
+    pub code: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AskStatus {
+    pub ask_id: String,
+    pub project_key: String,
+    pub harness: String,
+    pub phase: String,
+    pub end: Option<String>,
+    pub end_code: Option<String>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AskReply {
+    pub reply: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsoleSectionName {
+    Overview,
+    Harnesses,
+    Workspace,
+    Tasks,
+    Daemon,
+    Sessions,
+    Decisions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SectionDto<T> {
+    Waiting,
+    Loaded { data: T },
+    Unavailable { code: String, hint: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ConsoleSection {
+    pub section: ConsoleSectionName,
+    pub observed_at: Option<String>,
+    pub body: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SearchEntry {
+    pub kind: String,
+    pub label: String,
+    pub detail: String,
+    pub target: String,
 }
 
 #[cfg(test)]

@@ -26,16 +26,22 @@ path = "src/main.rs"
 tauri-build.workspace = true
 
 [dependencies]
+open.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 url.workspace = true
 uuid.workspace = true
 tauri.workspace = true
+tokio.workspace = true
 vibemux_client = { path = "../vibemux_client", features = ["folder_dialog"] }
+vibemux_harness = { path = "../vibemux_harness" }
+vibemux_probe = { path = "../vibemux_probe" }
 vibemux_types = { path = "../vibemux_types" }
 vibemuxd = { path = "../vibemuxd" }
 
 [dev-dependencies]
 tempfile.workspace = true
+time.workspace = true
+vibemux_client = { path = "../vibemux_client", features = ["test_support"] }
 vibemuxd = { path = "../vibemuxd", features = ["test_helpers"] }

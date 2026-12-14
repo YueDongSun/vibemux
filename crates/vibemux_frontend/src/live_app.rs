@@ -110,6 +110,8 @@ impl LiveApp {
                 self.user_stopped_daemon = false;
                 self.auto_start_attempted = true;
             }
+            // Inspect is a desktop status probe; the GUI never starts one as a job.
+            DaemonCommand::Inspect => {}
         }
         let Some(folder) = self.app.active_project().map(PathBuf::from) else {
             self.app
