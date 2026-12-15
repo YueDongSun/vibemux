@@ -258,3 +258,25 @@ test('HTTP input bounds and JSON validation fail before a command is created', a
   assert.equal((await h.request(intakePath, { method: 'POST', body: 'x'.repeat(56 * 1024 + 1) })).status, 413);
   assert.deepEqual(await h.calls(), []);
 });
+
+test('the workset reader can only inspect aliases, readiness, index and index support', async (t) => {
+  const workset_token = 'synthetic-read-only-workset-token-012345';
+  const h = await harness(t, 'next', { worksetToken: workset_token });
+  const read = (path, options = {}) => h.request(path, {
+    ...options, auth: false, headers: { authorization: 'Bearer ' + workset_token },
+  });
+  for (const path of ['/projects', '/projects/lab/readiness', '/projects/lab/workflows?limit=20']) {
+    assert.equal((await read(path)).status, 200);
+  }
+  const result = await read('/projects/lab/capabilities');
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.capabilities, { workflow_index: true });
+  assert.equal(Object.hasOwn(result.body, 'server_config'), false);
+  const before = (await h.calls()).length;
+  for (const path of ['/projects/lab/tasks', workflowPath, workflowPath + '/reports', '/projects/lab/operations/' + EVENT]) {
+    assert.equal((await read(path)).status, 403);
+  }
+  assert.equal((await read(intakePath, { method: 'POST', body: importedIntake })).status, 403);
+  assert.equal((await h.calls()).length, before);
+  assert.equal((await h.request('/projects/lab/capabilities')).body.capabilities.intake, true);
+});

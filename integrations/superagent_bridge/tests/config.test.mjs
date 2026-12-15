@@ -62,3 +62,15 @@ test('configuration files are size bounded, regular and not symlinks', async (t)
   await writeFile(filename, 'x'.repeat(CONFIG_BYTES + 1));
   await assert.rejects(loadConfig(filename, env), { code: 'invalid_configuration' });
 });
+
+test('optional workset access needs a dedicated secret separate from the main bridge token', async (t) => {
+  const { input, env } = await configuration(t);
+  input.workset_token_env = 'VIBEMUX_WORKSET_TOKEN';
+  await assert.rejects(validateConfig(input, env), { code: 'invalid_configuration' });
+  env.VIBEMUX_WORKSET_TOKEN = env.VIBEMUX_BRIDGE_TOKEN;
+  await assert.rejects(validateConfig(input, env), { code: 'invalid_configuration' });
+  env.VIBEMUX_WORKSET_TOKEN = randomBytes(32).toString('hex');
+  const config = await validateConfig(input, env);
+  assert.equal(config.worksetToken, env.VIBEMUX_WORKSET_TOKEN);
+  assert.equal(config.worksetTokenEnv, 'VIBEMUX_WORKSET_TOKEN');
+});

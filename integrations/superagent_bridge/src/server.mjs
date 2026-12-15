@@ -16,7 +16,7 @@ function headerCount(request, wanted) {
   return count;
 }
 
-function authenticate(request, config, tokenDigest) {
+function authenticate(request, config, tokenDigest, workset_digest) {
   const port = request.socket.localPort;
   const hosts = new Set(['127.0.0.1:' + port, 'localhost:' + port, '[::1]:' + port]);
   if (headerCount(request, 'host') !== 1 || !hosts.has(request.headers.host)) {
@@ -34,7 +34,9 @@ function authenticate(request, config, tokenDigest) {
     throw new BridgeError('bridge_unauthorized', 401);
   }
   const candidate = createHash('sha256').update(authorization.slice(7)).digest();
-  if (!timingSafeEqual(candidate, tokenDigest)) throw new BridgeError('bridge_unauthorized', 401);
+  if (timingSafeEqual(candidate, tokenDigest)) return 'operator';
+  if (workset_digest && timingSafeEqual(candidate, workset_digest)) return 'workset';
+  throw new BridgeError('bridge_unauthorized', 401);
 }
 
 function readJson(request) {
@@ -98,6 +100,8 @@ function send(response, status, body) {
 export function createBridgeServer(config, { transport = new CliTransport(config) } = {}) {
   const service = new BridgeService(config, transport);
   const tokenDigest = createHash('sha256').update(config.token).digest();
+  const workset_digest = config.worksetToken
+    ? createHash('sha256').update(config.worksetToken).digest() : null;
   let active = 0;
   let stopping = false;
   const server = http.createServer({
@@ -106,7 +110,7 @@ export function createBridgeServer(config, { transport = new CliTransport(config
     let admitted = false;
     let eventId;
     try {
-      authenticate(request, config, tokenDigest);
+      const role = authenticate(request, config, tokenDigest, workset_digest);
       if (stopping) throw new BridgeError('bridge_stopping', 503);
       if (active >= MAX_HTTP_REQUESTS) throw new BridgeError('bridge_busy', 429);
       active += 1;
@@ -115,10 +119,23 @@ export function createBridgeServer(config, { transport = new CliTransport(config
       if ((request.url?.length ?? 0) > 2048) throw new BridgeError('invalid_request', 414);
       const url = new URL(request.url, 'http://127.0.0.1');
       if (url.origin !== 'http://127.0.0.1') throw new BridgeError('invalid_request', 400);
+      // The desktop manager can read index metadata. No detail, report,
+      // operation, or mutation reaches the service under this credential.
+      if (role === 'workset' && (request.method !== 'GET'
+        || !/^\/api\/v1\/projects(?:\/[a-z][a-z0-9_-]{0,47}\/(?:readiness|capabilities|workflows))?$/.test(url.pathname))) {
+        throw new BridgeError('workset_scope_denied', 403);
+      }
       const body = request.method === 'POST' ? await readJson(request) : undefined;
       if (uuid(body?.event_id)) eventId = body.event_id;
       const result = await service.route(request.method, url, body);
-      send(response, result[HTTP_STATUS] ?? 200, result);
+      if (role === 'workset' && url.pathname.endsWith('/capabilities')) {
+        send(response, 200, {
+          ok: true, project_id: result.project_id, source: result.source,
+          capabilities: { workflow_index: result.capabilities.workflow_index },
+        });
+      } else {
+        send(response, result[HTTP_STATUS] ?? 200, result);
+      }
     } catch (error) {
       send(response, error instanceof BridgeError ? error.status : 500, errorBody(error, eventId));
     } finally {

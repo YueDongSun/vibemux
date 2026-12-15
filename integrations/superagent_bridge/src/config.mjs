@@ -20,7 +20,7 @@ async function regularPath(candidate, kind) {
 export async function validateConfig(input, env = process.env) {
   try {
     exactKeys(input, [
-      'schema_version', 'executable', 'port', 'token_env', 'enable_writes',
+      'schema_version', 'executable', 'port', 'token_env', 'workset_token_env', 'enable_writes',
       'allowed_origins', 'projects', 'command_timeout_ms', 'max_output_bytes',
       'max_concurrency',
     ], ['schema_version', 'executable', 'projects']);
@@ -34,6 +34,15 @@ export async function validateConfig(input, env = process.env) {
     assert(/^[A-Z][A-Z0-9_]{0,79}$/.test(tokenEnv), 'invalid_configuration');
     const token = env[tokenEnv];
     assert(typeof token === 'string' && /^[!-~]{32,256}$/.test(token), 'invalid_configuration');
+    const worksetTokenEnv = input.workset_token_env;
+    let worksetToken;
+    if (worksetTokenEnv !== undefined) {
+      assert(typeof worksetTokenEnv === 'string' && /^VIBEMUX_[A-Z0-9_]{1,71}$/.test(worksetTokenEnv)
+        && worksetTokenEnv !== tokenEnv, 'invalid_configuration');
+      worksetToken = env[worksetTokenEnv];
+      assert(typeof worksetToken === 'string' && /^[!-~]{32,256}$/.test(worksetToken)
+        && worksetToken !== token, 'invalid_configuration');
+    }
     assert(input.enable_writes === undefined || typeof input.enable_writes === 'boolean', 'invalid_configuration');
     const commandTimeoutMs = input.command_timeout_ms ?? 125000;
     const maxOutputBytes = input.max_output_bytes ?? 512 * 1024;
@@ -92,7 +101,7 @@ export async function validateConfig(input, env = process.env) {
       }));
     }
     return Object.freeze({
-      executable, port, token, tokenEnv, enableWrites: input.enable_writes === true,
+      executable, port, token, tokenEnv, worksetToken, worksetTokenEnv, enableWrites: input.enable_writes === true,
       allowedOrigins: Object.freeze([...allowedOrigins]), projects: Object.freeze(projects),
       commandTimeoutMs, maxOutputBytes, maxConcurrency,
     });

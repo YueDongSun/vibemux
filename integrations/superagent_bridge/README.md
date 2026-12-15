@@ -81,6 +81,25 @@ without an Origin header. For a trusted client that sends Origin, configure its
 exact origin. Cross-site browser requests are refused and no CORS permission
 is emitted. Restart after changing private configuration.
 
+## Optional AAG project worksets
+
+Use a separate, random secret for the desktop workset reader. In the private
+bridge configuration, set `workset_token_env` to `VIBEMUX_WORKSET_TOKEN`.
+Supply that variable to the bridge process and configure the same value in
+AAG's private `vibemux_bridge.json` with the matching loopback port.
+The main token remains private to the bridge and its existing operator clients.
+Omitting the new field keeps the previous authentication behavior. Older
+strict configuration readers reject this extra field, so upgrade the bridge
+and any managed launcher before enabling it. Remove the field before rollback.
+
+A leaked reader credential would expose every configured project label, its
+readiness and workflow summaries. It cannot read task details, reports,
+operations, presets or workflow bodies, or submit commands. Only the four
+GET routes for projects, readiness, capabilities (index support only) and the
+workflow index are permitted. The reader is disabled by default. The bridge
+does not give its credentials to the CLI. Keep all bearer values out of URLs
+and client-rendered content. Rotate the independent reader secret on exposure.
+
 ## HTTP contract
 
 Every route requires `Authorization: Bearer <secret>`. The configured project
