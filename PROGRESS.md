@@ -8760,3 +8760,74 @@ or retiring the shipped egui frontend.
 - **Remaining / unverified**: Task 12 fixture captures (`capture_screens.ts`
   and 18 PNGs), live desktop GUI screenshots, live vendor Ask runs,
   Windows/Linux platform verification, and PR 5 (packaging / retiring egui).
+
+### 2026-12-15 — Branch consolidation: AAG gateway-bound admission, DSH lifecycle rewrite, desktop settings privacy
+
+Consolidated the repository onto `main`: all 35 remaining local branches (the
+AAG/macOS game-repair line, the DSH/desktop review line, the fusion-benchmark
+and superagent lines, and 20 already-merged worktree branches) were merged
+into `main` and deleted, and all 27 registered worktrees were removed.
+Content that `main` had since re-implemented in evolved form was resolved to
+`main`'s side; the unique lines that had never landed were merged.
+
+- **AAG workflow model gateway (ADR 054; fixture/loopback evidence only)**:
+  `crates/vibemux_model_peer` now owns the daemon transport
+  (`aag_gateway.rs`, behind a two-line daemon re-export), plus explicit
+  gateway protocol profiles (`gateway_profile.rs`, `bootstrap.rs`,
+  `provider_response.rs`), request-bound v2 receipts (`AagAdmission`,
+  `AagBoundReceipt`, `ReceiptExchange`,
+  `crates/vibemux_workflow/src/gateway_receipt.rs`), the `PinnedVerifier`
+  verifier refactor, `precise:` selectors, supervisor supplier-route
+  verification (`bound_role.rs`, `supervisor_workflow.rs`), and
+  fence-tolerant model JSON parsing on role result paths.
+  `GatewayProtocol::NativeCodexExec` is guarded out of AAG HTTP at both match
+  sites. No live AAG or vendor call was performed; receipt tests run against
+  owned loopback fixtures.
+- **DSH lifecycle supervision (ADR 032 amendment)**:
+  `crates/vibemux_dsh/src/driver.rs` is a single-lifecycle-task rewrite
+  (deadline adjudication, EOF cleanup grace, retained cleanup-failure
+  ownership, `terminate_with`) with the deterministic close-retry fixture;
+  daemon-side session tests were added.
+- **Python prototype repairs**: tmux `open()` never reuses an existing session
+  name, `send_text()` uses a named buffer with contained cleanup, and the
+  storage/services/workspace fixes land with
+  `tests/test_confirmed_python_repairs.py`.
+- **Chat web / Ask / A2A**: browser/workspace host abstraction with provider
+  profiles and a bounded 128-entry highlight cache in
+  `services/markdown_renderer.js`; Ask pre-submission cancellation; A2A SSE
+  pending-chunk fix with a streaming contract test.
+- **Desktop**: the AAG file-proposal modules (`file_proposal.rs`, the macOS
+  publisher, and the `rustix` target dependency) landed **dormant** — neither
+  crate declares the modules, so this is not an active capability. The
+  settings reply is now a `SettingsView` projection (no
+  `project_folders`/`ask_confirmed_projects`, no io error text on failure),
+  and the lockdown suite gained a Rust/TypeScript command-name parity guard.
+- **Superseded lines resolved to `main`**: the Fusion benchmark port
+  (ADR 059, ported from `codex/copilot-fusion-benchmarks`), superagent
+  intake/worker reports (landed via PR #58), and the old shared-desktop-UI /
+  provider-profiles design from the review line. Only the accurate dated
+  evidence sections (2026-11-09 refreshed superagent validation) were carried
+  over.
+
+Verification executed on macOS arm64:
+
+- `cargo fmt --all -- --check`: passed (after one indentation fix).
+- `cargo check --workspace --all-targets --all-features`: passed.
+- `cargo test --workspace --all-features`: 166 test-result summaries, 1987
+  passed, 0 failed, 4 ignored (run at the merge tip `f5f5efb`; the later
+  desktop settings-projection commit was verified with
+  `cargo test -p vibemux_desktop --all-features`: 53 passed, including the
+  new privacy and command-name tests).
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`:
+  passed with 0 warnings.
+- Chat web: `npm test` 114 + 3 passed, `npm run build` clean. Web monitor:
+  7 tests passed, build clean. Desktop UI: 13 tests passed, `svelte-check`
+  0 errors, build clean.
+- Python: `pytest` 226 tests, 24 skipped, 0 failed; `ruff check` passed;
+  `mypy src tests` passed (`tools/` mypy errors are pre-existing: `httpx`
+  and gRPC server stubs are not installed in this environment).
+- `scripts/check_public_artifacts.py`: 795 files, 0 findings.
+
+Remaining: no live vendor/AAG turn has run (receipts and supplier routes are
+fixture-verified), the file-proposal modules are unwired, and Windows/Linux CI
+was not exercised in this local consolidation.
