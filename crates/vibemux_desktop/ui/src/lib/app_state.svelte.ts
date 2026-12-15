@@ -86,8 +86,6 @@ export class DesktopAppStore {
     reduce_motion: false,
     sidebar_collapsed: false,
     start_page: 'chat',
-    project_folders: [],
-    ask_confirmed_projects: [],
   });
   about = $state<AboutInfo | null>(null);
   projects = $state<ProjectRow[]>([]);

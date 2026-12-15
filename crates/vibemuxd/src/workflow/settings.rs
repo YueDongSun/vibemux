@@ -357,7 +357,7 @@ pub fn load_workflow_config(
         serde_json::from_slice(&bytes).map_err(|_| WorkflowError::ConfigInvalid)?;
     validate(&config)?;
     let git_executable = trusted_file(&config.git_executable, canonical_root)?;
-let verifier = PinnedVerifier::load(&config.verifier, canonical_root)?;
+    let verifier = PinnedVerifier::load(&config.verifier, canonical_root)?;
     if let Some(native) = &config.native_compiler {
         trusted_file(&native.executable, canonical_root)?;
         trusted_file(&native.trampoline, canonical_root)?;
@@ -389,7 +389,7 @@ fn validate(config: &WorkflowConfig) -> Result<(), WorkflowError> {
     {
         return Err(invalid());
     }
-// Native workers are an explicit independent route class. This config
+    // Native workers are an explicit independent route class. This config
     // alone never qualifies a slot; the live probe must still pass.
     if (config.evidence_class == EvidenceClass::Live
         && config.gateway.is_none()

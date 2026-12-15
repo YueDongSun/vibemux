@@ -49,8 +49,6 @@ export interface DesktopSettings {
   reduce_motion: boolean;
   sidebar_collapsed: boolean;
   start_page: StartPage;
-  project_folders: string[];
-  ask_confirmed_projects: string[];
 }
 
 export interface SettingsPatch {

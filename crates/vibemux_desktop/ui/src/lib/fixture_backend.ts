@@ -55,8 +55,6 @@ export function fixture_backend(): Backend {
     sidebar_collapsed: false,
     start_page:
       scene === 'tasks_panel' ? 'tasks' : scene === 'console' ? 'console' : 'chat',
-    project_folders: ['C:\\Projects\\VibeMux', 'C:\\Projects\\N_qubit'],
-    ask_confirmed_projects: ['C:\\Projects\\VibeMux'],
   };
 
   let active_key = 'demo_vibemux_0001';

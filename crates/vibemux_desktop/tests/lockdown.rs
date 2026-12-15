@@ -116,6 +116,28 @@ fn the_capability_grants_exactly_the_command_list() {
 }
 
 #[test]
+fn the_typescript_command_names_match_the_native_manifest() {
+    let source = std::fs::read_to_string(crate_dir().join("ui/src/lib/ui_contract.ts"))
+        .expect("TypeScript contract");
+    let list = source
+        .split_once("export const COMMAND_NAMES = [")
+        .expect("command declaration")
+        .1
+        .split_once("] as const")
+        .expect("command array")
+        .0;
+    let names: BTreeSet<_> = list
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| {
+            line.strip_prefix('\'')
+                .and_then(|line| line.strip_suffix("',"))
+        })
+        .collect();
+    assert_eq!(names, BTreeSet::from(COMMAND_NAMES));
+}
+
+#[test]
 fn the_capability_covers_the_main_and_task_windows() {
     let capability = read_json("capabilities/main_window.json");
     let windows: Vec<&str> = capability["windows"]

@@ -17,12 +17,12 @@ use crate::app_state::AppState;
 use crate::ask_registry;
 use crate::command_error::CommandError;
 use crate::console_service;
-use crate::desktop_settings::{DesktopSettings, SettingsPatch};
+use crate::desktop_settings::SettingsPatch;
 use crate::project_registry;
 use crate::project_status;
 use crate::ui_contract::{
     AboutInfo, AskReply, AskStatus, AskTargets, ConsoleSection, ConsoleSectionName, ProjectRow,
-    SearchEntry,
+    SearchEntry, SettingsView,
 };
 use crate::windows;
 
@@ -490,10 +490,8 @@ pub async fn open_link(_state: State<'_, Arc<AppState>>, url: String) -> Result<
 
 /// The current settings.
 #[tauri::command(rename_all = "snake_case")]
-pub async fn settings_get(
-    state: State<'_, Arc<AppState>>,
-) -> Result<DesktopSettings, CommandError> {
-    Ok(state.settings())
+pub async fn settings_get(state: State<'_, Arc<AppState>>) -> Result<SettingsView, CommandError> {
+    Ok(SettingsView::from(state.settings()))
 }
 
 /// Applies the supplied patch and writes `desktop_settings.json`.
@@ -501,15 +499,15 @@ pub async fn settings_get(
 pub async fn settings_set(
     state: State<'_, Arc<AppState>>,
     patch: SettingsPatch,
-) -> Result<DesktopSettings, CommandError> {
+) -> Result<SettingsView, CommandError> {
     spawn_service(state, move |app_state| {
-        app_state.apply_settings(&patch).map_err(|error| {
+        app_state.apply_settings(&patch).map_err(|_| {
             CommandError::new(
                 "settings_save_failed",
-                format!("Could not save desktop settings: {error}"),
+                "Appearance settings could not be saved. The previous settings were preserved.",
             )
         })?;
-        Ok(app_state.settings())
+        Ok(SettingsView::from(app_state.settings()))
     })
     .await
 }
