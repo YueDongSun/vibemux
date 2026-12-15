@@ -102,7 +102,7 @@ The first supported supervisor recipe is a structured-data artifact workflow. It
 
 The description is at most 2 KiB; input and expected result are at most 4 KiB each. At most two repair attempts are allowed. The expected result stays in the supervisor/local verifier and is not supplied as the answer to the worker. The reviewer sees the task, input and candidate. Both a positive independent review and an exact local result check are required.
 
-Protobuf Struct represents JSON numbers as floating point. Schema counters accept exact integral numeric values only, including `1.0`; fractional counters are rejected. Structured-result comparison treats `1` and `1.0` as the same JSON number, without epsilon tolerances or clipping. Integer-valued inputs/results must stay within the exact interoperable range `[-(2^53-1), 2^53-1]`.
+Protobuf Struct represents JSON numbers as floating point. Schema counters accept exact integral numeric values only, including `1.0`; fractional counters are rejected. Structured-result comparison treats `1` and `1.0` as the same JSON number, without epsilon tolerances or clipping. The model peer renders exactly representable integral Protobuf numbers as integers before sending structured inputs or candidate data to the planner, worker or reviewer. Fractions and strings retain their values. Integer-valued inputs/results must stay within the exact interoperable range `[-(2^53-1), 2^53-1]`.
 
 ## Explicit configuration and commands
 
@@ -137,3 +137,37 @@ The one-shot runner owns a new daemon and refuses an already-owned project write
 Official TCK runs use a dedicated deterministic backend implementing the official scenarios; they never invoke providers. Cross-language checks use pinned official Python and Go SDKs in both directions. They are explicitly custom interoperability tests, not a full official ITK run. See [conformance validation](a2a_conformance_validation.md) and the dated progress ledger for exact commands, source/binary hashes, passed/failed/skipped counts and platform scope.
 
 Real provider acceptance is separate from protocol fixtures. Model names in receipts identify requested configured model IDs; they do not attest to a supplier's internal routing or model weights. Native Windows evidence does not establish Linux/WSL, remote/TLS deployment, public plugin SDK stability, live terminal control, arbitrary code execution or production readiness. Quarantine/restart policy for stdio plugins remains independent from A2A task lifecycle and model-request behavior.
+
+### Run the three supervisor roles through AAG
+
+Start with the [private AAG supervisor configuration template](examples/aag_supervisor_config.json).
+Set the project ID to the ID returned by the project's control API, choose a trusted
+model-peer executable and supply the gateway credential through the named environment
+variable. The local supervisor bearer and AAG gateway credential have separate owners.
+Use the existing supervisor commands and work-order format described above.
+
+Each A2A role declares its expected AAG supplier reference and its local A2A binding.
+The gateway bindings `supervisor`, `worker_a` and `reviewer` select the planner,
+worker and reviewer respectively. Use `precise:<literal model ID>` and an admitted
+Chat Completions or Messages route. Each binding sets its own output-token and
+timeout bounds. The worker and reviewer must name different suppliers. Choose a model
+offered by the intended supplier. The gateway can route a request to another
+eligible supplier, in which case the peer rejects the result. AAG's global pin
+must be clear. The daemon loads one credential for the explicitly configured
+loopback gateway. Each peer inherits that credential under a fixed child-only
+name. The daemon does not pass the rest of its environment to the peer.
+
+A successful bound turn includes the request-bound AAG v2 receipt. The peer and
+daemon check the requested selector, final wire model, expected supplier and
+completed response. The verifier also checks that the observed worker and
+reviewer have distinct supplier and provider references before promoting the
+result. A verified attempt exposes the three observed routes under
+`attempts[].gateway_observed`. The worker/reviewer artifacts retain the
+content-free receipt as `gateway_receipt_json` to preserve its integer fields
+across A2A's Protobuf Struct transport. Attribution describes the selected
+gateway route. Upstream proprietary model attestation remains unavailable.
+
+The existing CC Switch selection remains valid. A supervisor accepts one source
+for all three peers. Combining CC Switch and AAG roles, configuring the two
+sources together, or enabling ordinary unreceipted profiles for a canonical
+AAG workflow fails admission. Use `max_repairs: 0` for a single attempt.

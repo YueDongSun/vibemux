@@ -337,6 +337,19 @@ impl WorkflowService {
         dispatch: HarnessDispatchService,
         setup: Result<Arc<WorkflowSetup>, WorkflowError>,
     ) -> Self {
+        let model_factory: Option<Arc<dyn super::model_compiler::WorkflowModelGatewayFactory>> =
+            setup
+                .as_ref()
+                .ok()
+                .and_then(|loaded| loaded.config.config.gateway.as_ref())
+                .filter(|gateway| {
+                    gateway.live_admission
+                        == vibemux_workflow::gateway::LiveAdmission::BoundReceiptV2
+                })
+                .map(|_| {
+                    Arc::new(super::model_compiler::BoundReceiptGatewayFactory)
+                        as Arc<dyn super::model_compiler::WorkflowModelGatewayFactory>
+                });
         Self {
             inner: Arc::new(ServiceInner {
                 writer,
@@ -350,7 +363,7 @@ impl WorkflowService {
                 }),
                 lifecycle_gate: tokio::sync::Semaphore::new(1),
                 evaluation: tokio::sync::Mutex::new(()),
-                model_factory: None,
+                model_factory,
                 compiler_gate: tokio::sync::Semaphore::new(1),
                 goal_gate: operations::goal_gate(),
                 shutdown_signal: watch::channel(false).0,

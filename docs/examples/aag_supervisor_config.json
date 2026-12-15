@@ -1,0 +1,25 @@
+{
+  "bearer_token": "<generate-a-private-local-supervisor-token>",
+  "supervisor": {
+    "project_id": "<project UUID>",
+    "project_root": "<absolute game repository>",
+    "git_executable": "<absolute Git executable>",
+    "base_commit": "<full Git commit>",
+    "model_peer_executable": "<absolute trusted vibemux_model_peer executable>",
+    "aag_gateway": {
+      "schema_version": 1,
+      "endpoint": "http://127.0.0.1:8989",
+      "credential_env": "AAG_SUPERVISOR_TOKEN",
+      "strict_routing": true,
+      "live_admission": "bound_receipt_v2",
+      "bindings": [
+        {"role":"supervisor","model_alias":"precise:planner-model","protocol":"openai_chat_completions","max_output_tokens":2048,"timeout_ms":90000},
+        {"role":"worker_a","model_alias":"precise:worker-model","protocol":"openai_chat_completions","max_output_tokens":4096,"timeout_ms":120000},
+        {"role":"reviewer","model_alias":"precise:review-model","protocol":"openai_chat_completions","max_output_tokens":2048,"timeout_ms":90000}
+      ]
+    },
+    "planner": {"supplier_ref":"planner_supplier","binding":"http_json"},
+    "worker": {"supplier_ref":"worker_supplier","binding":"http_json"},
+    "reviewer": {"supplier_ref":"review_supplier","binding":"json_rpc"}
+  }
+}
