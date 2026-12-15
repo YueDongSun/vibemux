@@ -258,7 +258,7 @@ impl SupervisorExecutor {
             return Err(TaskGatewayError::Unsupported);
         }
         if result.state != TaskState::Completed {
-            return Err(TaskGatewayError::Internal);
+            return Err(peer_failure(&result));
         }
         let mut data = artifact_data(&result)?;
         peer.check_artifact(&mut data, &request.request_id)?;
@@ -298,7 +298,7 @@ impl SupervisorExecutor {
         let submitted = peers[0].client.send(&planner_request).await?;
         let planned = wait_remote(&peers[0], &submitted.task_id, &mut cancellation).await?;
         if planned.state != TaskState::Completed {
-            return Err(TaskGatewayError::Internal);
+            return Err(peer_failure(&planned));
         }
         let mut plan = artifact_data(&planned)?;
         peers[0].check_artifact(&mut plan, &planner_request.request_id)?;
@@ -483,6 +483,23 @@ fn independent_gateway_roles(
     Ok(json!({"planner":observed(plan)?,"worker":worker,"reviewer":reviewer}))
 }
 
+fn peer_failure(snapshot: &TaskSnapshot) -> TaskGatewayError {
+    // Forward only the closed errors our configured peer can report.
+    [
+        TaskGatewayError::Protocol,
+        TaskGatewayError::Deadline,
+        TaskGatewayError::Unauthorized,
+        TaskGatewayError::Transport,
+        TaskGatewayError::InvalidRequest,
+        TaskGatewayError::Unsupported,
+        TaskGatewayError::Busy,
+        TaskGatewayError::Forbidden,
+        TaskGatewayError::Server,
+    ]
+    .into_iter()
+    .find(|error| Some(error.code()) == snapshot.error_code.as_deref())
+    .unwrap_or(TaskGatewayError::Internal)
+}
 fn artifact_data(snapshot: &TaskSnapshot) -> Result<Value, TaskGatewayError> {
     if snapshot.artifacts.len() != 1 || snapshot.artifacts[0].parts.len() != 1 {
         return Err(TaskGatewayError::Protocol);
@@ -614,6 +631,20 @@ mod tests {
 #[cfg(test)]
 mod aag_verification_tests {
     use super::*;
+
+    #[test]
+    fn role_failure_exposes_only_recognized_peer_diagnostics() {
+        let mut task = TaskSnapshot {
+            task_id: "t".into(),
+            context_id: "c".into(),
+            state: TaskState::Failed,
+            artifacts: vec![],
+            error_code: Some("a2a_task_protocol".into()),
+        };
+        assert_eq!(peer_failure(&task), TaskGatewayError::Protocol);
+        task.error_code = Some("untrusted-peer-string".into());
+        assert_eq!(peer_failure(&task), TaskGatewayError::Internal);
+    }
 
     #[test]
     fn independently_observed_supplier_and_provider_must_both_differ() {

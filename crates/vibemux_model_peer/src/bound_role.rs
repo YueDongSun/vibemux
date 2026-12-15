@@ -14,8 +14,10 @@ use vibemux_workflow::{
 };
 
 use crate::{
-    aag_gateway::{Aag_Call_Class, Aag_Call_Request, Aag_Credential, Aag_Model_Gateway},
-    provider::ModelCompletion,
+    aag_gateway::{
+        Aag_Call_Class, Aag_Call_Request, Aag_Credential, Aag_Gateway_Error, Aag_Model_Gateway,
+    },
+    provider::{ModelCompletion, parse_model_json},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -148,8 +150,23 @@ impl BoundModel {
                 cancel,
             )
             .await;
+        if let Some(error) = result.error {
+            use Aag_Gateway_Error::*;
+            return Err(match error {
+                CredentialInvalid | CredentialUnavailable => TaskGatewayError::Unauthorized,
+                Deadline => TaskGatewayError::Deadline,
+                HttpStatus
+                | ConnectFailed
+                | TransportAmbiguous
+                | ObservationUnavailable
+                | ReceiptUnavailable => TaskGatewayError::Transport,
+                ReceiptEntropyUnavailable | ReceiptClockUnavailable => TaskGatewayError::Internal,
+                UnsupportedProtocol | LiveAttestationUnavailable => TaskGatewayError::Unsupported,
+                _ => TaskGatewayError::Protocol,
+            });
+        }
         let (Some(receipt), Some(output)) = (result.receipt, result.completion) else {
-            return Err(TaskGatewayError::Internal);
+            return Err(TaskGatewayError::Protocol);
         };
         self.route.validate_receipt(&receipt, call_id)?;
         if output.tool_call_requested
@@ -160,7 +177,7 @@ impl BoundModel {
         {
             return Err(TaskGatewayError::Protocol);
         }
-        let value = serde_json::from_str(&output.text).map_err(|_| TaskGatewayError::Protocol)?;
+        let value = parse_model_json(&output.text).map_err(|_| TaskGatewayError::Protocol)?;
         // A2A Data uses protobuf Struct numbers. Preserve the exact receipt
         // bytes, including integer counters, while it crosses that boundary.
         let evidence = serde_json::to_string(&receipt).map_err(|_| TaskGatewayError::Protocol)?;

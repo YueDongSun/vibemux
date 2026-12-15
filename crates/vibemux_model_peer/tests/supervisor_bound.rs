@@ -95,8 +95,11 @@ async fn peer_turn(supplier: &str, server: &BoundFixtureServer) -> (TaskState, O
 
 #[tokio::test]
 async fn bound_worker_requires_the_selected_supplier_before_releasing_its_game_result() {
-    let server =
-        BoundFixtureServer::start(&["wire_fixture_model"], r#"{"result":{"score":5}}"#).await;
+    let server = BoundFixtureServer::start(
+        &["wire_fixture_model"],
+        "```json\n{\"result\":{\"score\":5}}\n```",
+    )
+    .await;
     let (state, artifact) = peer_turn("supplier_fixture", &server).await;
     assert_eq!(state, TaskState::Completed);
     let artifact = artifact.expect("verified output");
